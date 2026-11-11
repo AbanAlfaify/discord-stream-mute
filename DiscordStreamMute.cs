@@ -36,8 +36,8 @@ using System.Threading;
 [assembly: AssemblyTitle("Discord Stream Mute")]
 [assembly: AssemblyDescription("Keeps Discord muted on the Wave:XLR and Arctis playback devices")]
 [assembly: AssemblyProduct("Discord Stream Mute")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 namespace DiscordStreamMute
 {
@@ -63,6 +63,10 @@ namespace DiscordStreamMute
 
         // Fallback check in case Windows did not send a notification.
         private const int SafetyScanSeconds = 5;
+
+        // How often the notification hookup on each device is replaced with a
+        // fresh one, in case the old one silently stopped working.
+        private const int RenewMinutes = 10;
 
         // Extra checks shortly after a notification, in case the new session
         // was not listed yet on the first look.
@@ -167,7 +171,7 @@ namespace DiscordStreamMute
             {
                 try
                 {
-                    Audio.SyncRegistrations(devicePatterns, registrations, listener, Log);
+                    Audio.SyncRegistrations(devicePatterns, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log);
                     foreach (SessionInfo s in Audio.Scan(devicePatterns, appPatterns, Audio.ActionMute))
                     {
                         if (s.Changed) Log("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + reason + "]");
@@ -515,6 +519,7 @@ namespace DiscordStreamMute
     internal sealed class Registration
     {
         public string Name;
+        public DateTime Created;
         public IAudioSessionManager2 Manager;
         public IAudioSessionEnumerator Sessions;
     }
@@ -581,20 +586,27 @@ namespace DiscordStreamMute
 
         // Makes sure we are listening on every matching device that exists
         // right now, and lets go of devices that disappeared or went stale.
-        public static void SyncRegistrations(string[] devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, LogWriter log)
+        public static void SyncRegistrations(string[] devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, TimeSpan renewAfter, LogWriter log)
         {
             List<string> present = new List<string>();
+            DateTime now = DateTime.UtcNow;
             ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
             {
                 if (!MatchesAny(devicePatterns, name)) return;
                 present.Add(id);
 
+                bool renewing = false;
                 Registration existing;
                 if (registrations.TryGetValue(id, out existing))
                 {
-                    if (IsAlive(existing)) return;
+                    if (now - existing.Created < renewAfter) return;
+                    // Old registrations are replaced now and then, in case a
+                    // restart of the Windows audio service left them dead.
+                    // Asking Windows on every pass whether one still works
+                    // leaks about 5 KB per call, so that is not done.
                     Drop(existing, listener);
                     registrations.Remove(id);
+                    renewing = true;
                 }
 
                 Guid iid = typeof(IAudioSessionManager2).GUID;
@@ -619,8 +631,9 @@ namespace DiscordStreamMute
                 registration.Name = name;
                 registration.Manager = manager;
                 registration.Sessions = sessions;
+                registration.Created = now;
                 registrations[id] = registration;
-                log("Listening on " + name);
+                if (!renewing) log("Listening on " + name);
             });
 
             List<string> gone = new List<string>();
@@ -634,18 +647,6 @@ namespace DiscordStreamMute
                 Drop(registrations[id], listener);
                 registrations.Remove(id);
             }
-        }
-
-        // A restart of the Windows audio service leaves old objects dead.
-        private static bool IsAlive(Registration registration)
-        {
-            IAudioSessionEnumerator probe = null;
-            try
-            {
-                return registration.Manager.GetSessionEnumerator(out probe) == 0;
-            }
-            catch { return false; }
-            finally { Release(probe); }
         }
 
         private static void Drop(Registration registration, IAudioSessionNotification listener)
