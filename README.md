@@ -14,7 +14,7 @@ This tool applies the mute automatically.
 
 ## What it does
 
-- Starts hidden at login. No window, about 6 MB of RAM.
+- Starts hidden at login. No window, about 8 MB of RAM.
 - Mutes the `Discord` process on these playback devices:
   - `*Elgato Wave:XLR (Elgato Virtual Audio)`
   - `Headphones (*Elgato Wave:XLR)`

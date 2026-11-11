@@ -36,8 +36,8 @@ using System.Threading;
 [assembly: AssemblyTitle("Discord Stream Mute")]
 [assembly: AssemblyDescription("Keeps Discord muted on the Wave:XLR and Arctis playback devices")]
 [assembly: AssemblyProduct("Discord Stream Mute")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace DiscordStreamMute
 {
@@ -182,6 +182,12 @@ namespace DiscordStreamMute
                         lastError = ex.Message;
                     }
                 }
+
+                // Left alone, .NET lets the leftovers of every pass pile up for a
+                // long time before it cleans up (measured: about 0.7 MB per
+                // minute). Almost nothing here stays alive between passes, so
+                // cleaning up after each one is cheap and keeps memory flat.
+                GC.Collect();
 
                 if (!trimmed)
                 {
