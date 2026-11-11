@@ -1,0 +1,945 @@
+// Discord Stream Mute
+//
+// Keeps Discord muted on the Wave:XLR and Arctis playback devices, so friends do not
+// hear themselves and your mic while you screen share with Wave Link running.
+// Windows tells this program the moment an app opens audio on those devices, so
+// it sits idle in between. A slow safety scan catches anything that was missed.
+//
+// Build (the compiler ships with Windows, nothing to install):
+//   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /optimize+ /out:DiscordStreamMute.exe DiscordStreamMute.cs
+//
+// Usage:
+//   DiscordStreamMute.exe               Run the watcher (this is what the login entry does).
+//   DiscordStreamMute.exe --install     Copy to %LOCALAPPDATA%\DiscordStreamMute, run at every login, start now.
+//   DiscordStreamMute.exe --status      Watcher, login entry, current mute state, recent log.
+//   DiscordStreamMute.exe --list        Every playback device and the apps on it.
+//   DiscordStreamMute.exe --once        Mute once and exit.
+//   DiscordStreamMute.exe --stop        Stop the watcher until the next login.
+//   DiscordStreamMute.exe --unmute      Unmute Discord on the target devices (use --stop first).
+//   DiscordStreamMute.exe --uninstall   Stop the watcher and remove the login entry.
+//
+//   Add --device "<pattern>" or --app <name> (both repeatable) to override the
+//   defaults below. With --install they are saved into the login entry.
+//
+// This program has no window. In a terminal, end the commands that print
+// something with "| Out-Host" (PowerShell) or "| more" (cmd).
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+[assembly: AssemblyTitle("Discord Stream Mute")]
+[assembly: AssemblyDescription("Keeps Discord muted on the Wave:XLR and Arctis playback devices")]
+[assembly: AssemblyProduct("Discord Stream Mute")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+
+namespace DiscordStreamMute
+{
+    internal static class Program
+    {
+        // ---- Settings -------------------------------------------------------
+
+        // Playback devices to mute on. * and ? are wildcards. The "2- " in front
+        // of the Wave:XLR name is a Windows counter that can change, so the
+        // patterns skip over it.
+        //
+        // Every device here is optional. One that is unplugged or switched off
+        // is skipped, and picked up again within a few seconds of coming back.
+        private static string[] devicePatterns =
+        {
+            "*Elgato Wave:XLR (Elgato Virtual Audio)",
+            "Headphones (*Elgato Wave:XLR)",
+            "Headphones (*Arctis Nova Pro Wireless)"
+        };
+
+        // Process names to mute on those devices, without .exe.
+        private static string[] appPatterns = { "Discord" };
+
+        // Fallback check in case Windows did not send a notification.
+        private const int SafetyScanSeconds = 5;
+
+        // Extra checks shortly after a notification, in case the new session
+        // was not listed yet on the first look.
+        private static readonly int[] FollowUpDelaysMs = { 250, 1000 };
+
+        // ---------------------------------------------------------------------
+
+        private const string AppName = "DiscordStreamMute";
+        private const string Title = "Discord Stream Mute";
+
+        private static readonly string SelfPath = Assembly.GetExecutingAssembly().Location;
+        private static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
+        private static readonly string InstalledExe = Path.Combine(InstallDir, AppName + ".exe");
+        private static readonly string InstalledSource = Path.Combine(InstallDir, AppName + ".cs");
+        private static readonly string InstalledLog = Path.Combine(InstallDir, AppName + ".log");
+        private static readonly string StartupLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), Title + ".lnk");
+        private static readonly string LogPath = Path.Combine(Path.GetDirectoryName(SelfPath), AppName + ".log");
+
+        private static string extraArgs = "";
+
+        [MTAThread]
+        private static int Main(string[] args)
+        {
+            string mode = "watch";
+            List<string> devices = new List<string>();
+            List<string> apps = new List<string>();
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i].ToLowerInvariant();
+                if (arg == "--device" && i + 1 < args.Length) devices.Add(args[++i]);
+                else if (arg == "--app" && i + 1 < args.Length) apps.Add(args[++i]);
+                else if (arg.StartsWith("--")) mode = arg.Substring(2);
+                else mode = "help";
+            }
+
+            StringBuilder extra = new StringBuilder();
+            foreach (string d in devices) extra.Append(" --device \"" + d + "\"");
+            foreach (string a in apps) extra.Append(" --app \"" + a + "\"");
+            extraArgs = extra.ToString().Trim();
+            if (devices.Count > 0) devicePatterns = devices.ToArray();
+            if (apps.Count > 0) appPatterns = apps.ToArray();
+
+            if (mode == "watch")
+            {
+                RunWatcher();
+                return 0;
+            }
+
+            StringBuilder output = new StringBuilder();
+            int exitCode = 0;
+            try
+            {
+                switch (mode)
+                {
+                    case "list": ShowList(output); break;
+                    case "once": Act(output, Audio.ActionMute); break;
+                    case "unmute":
+                        if (OtherInstances().Count > 0)
+                        {
+                            output.AppendLine("Warning: the watcher is running and will mute Discord again within seconds. Use --stop first.");
+                        }
+                        Act(output, Audio.ActionUnmute);
+                        break;
+                    case "status": ShowStatus(output); break;
+                    case "stop":
+                        output.AppendLine("Stopped " + StopOthers() + " watcher(s). It starts again at the next login, or with --install.");
+                        break;
+                    case "install": Install(output); break;
+                    case "uninstall": Uninstall(output); break;
+                    default: ShowHelp(output); break;
+                }
+            }
+            catch (Exception ex)
+            {
+                output.AppendLine("Error: " + ex.Message);
+                exitCode = 1;
+            }
+            Print(output.ToString());
+            return exitCode;
+        }
+
+        // ---- Watcher --------------------------------------------------------
+
+        private static void RunWatcher()
+        {
+            bool owned;
+            Mutex mutex = new Mutex(true, "Local\\" + AppName + ".Watcher", out owned);
+            if (!owned) return; // a watcher is already running
+
+            Log("Watcher started (pid " + GetCurrentProcessId() + "). Devices: " + string.Join(" | ", devicePatterns) + ". Apps: " + string.Join(", ", appPatterns) + ".");
+
+            AutoResetEvent signal = new AutoResetEvent(false);
+            SessionListener listener = new SessionListener(signal);
+            Dictionary<string, Registration> registrations = new Dictionary<string, Registration>();
+
+            string reason = "startup";
+            string lastError = null;
+            int followUp = -1;
+            bool trimmed = false;
+
+            while (true)
+            {
+                try
+                {
+                    Audio.SyncRegistrations(devicePatterns, registrations, listener, Log);
+                    foreach (SessionInfo s in Audio.Scan(devicePatterns, appPatterns, Audio.ActionMute))
+                    {
+                        if (s.Changed) Log("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + reason + "]");
+                    }
+                    lastError = null;
+                }
+                catch (Exception ex)
+                {
+                    if (ex.Message != lastError)
+                    {
+                        Log("Scan failed: " + ex.Message);
+                        lastError = ex.Message;
+                    }
+                }
+
+                if (!trimmed)
+                {
+                    trimmed = true;
+                    TrimMemory();
+                }
+
+                int wait = SafetyScanSeconds * 1000;
+                if (followUp >= 0 && followUp < FollowUpDelaysMs.Length) wait = FollowUpDelaysMs[followUp++];
+                else followUp = -1;
+
+                if (signal.WaitOne(wait))
+                {
+                    reason = "session event";
+                    followUp = 0;
+                }
+                else
+                {
+                    reason = followUp < 0 ? "safety scan" : "session event, follow-up";
+                }
+            }
+        }
+
+        // Startup code and data are not needed again, so hand that memory back.
+        private static void TrimMemory()
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+        }
+
+        private static void Log(string message)
+        {
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + message;
+            try
+            {
+                FileInfo info = new FileInfo(LogPath);
+                if (info.Exists && info.Length > 256 * 1024)
+                {
+                    string[] lines = File.ReadAllLines(LogPath);
+                    int keep = Math.Min(lines.Length, 200);
+                    string[] tail = new string[keep];
+                    Array.Copy(lines, lines.Length - keep, tail, 0, keep);
+                    File.WriteAllLines(LogPath, tail);
+                }
+                File.AppendAllText(LogPath, line + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        // ---- Command line modes ---------------------------------------------
+
+        private static string FormatSession(SessionInfo s)
+        {
+            return string.Format("{0,-22} pid {1,-7} {2,-9} {3,3}%  {4}", s.App, s.ProcessId, s.State, s.Volume, s.Muted ? "muted" : "NOT muted");
+        }
+
+        private static int CompareSessions(SessionInfo a, SessionInfo b)
+        {
+            int byName = string.Compare(a.App, b.App, StringComparison.OrdinalIgnoreCase);
+            return byName != 0 ? byName : a.ProcessId.CompareTo(b.ProcessId);
+        }
+
+        private static void ShowList(StringBuilder o)
+        {
+            List<SessionInfo> sessions = Audio.Scan(devicePatterns, appPatterns, Audio.ActionReport);
+            o.AppendLine("Playback devices and the apps on them. [x] marks what gets muted.");
+            o.AppendLine();
+            foreach (DeviceInfo device in Audio.Devices(devicePatterns))
+            {
+                string id = device.Id;
+                o.AppendLine((device.Target ? "[x] " : "[ ] ") + device.Name);
+                List<SessionInfo> mine = sessions.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
+                mine.Sort(CompareSessions);
+                if (mine.Count == 0) o.AppendLine("        (no app sessions)");
+                foreach (SessionInfo s in mine)
+                {
+                    o.AppendLine("    " + (device.Target && s.TargetApp ? "[x] " : "    ") + FormatSession(s));
+                }
+                o.AppendLine();
+            }
+        }
+
+        private static void Act(StringBuilder o, int action)
+        {
+            List<DeviceInfo> targets = Audio.Devices(devicePatterns).FindAll(delegate(DeviceInfo d) { return d.Target; });
+            if (targets.Count == 0)
+            {
+                o.AppendLine("No playback device matches: " + string.Join(" | ", devicePatterns) + ". Use --list to see the device names.");
+                return;
+            }
+            List<SessionInfo> hits = Audio.Scan(devicePatterns, appPatterns, action).FindAll(delegate(SessionInfo s) { return s.TargetApp; });
+            hits.Sort(CompareSessions);
+            foreach (DeviceInfo target in targets)
+            {
+                string id = target.Id;
+                o.AppendLine(target.Name);
+                List<SessionInfo> mine = hits.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
+                if (mine.Count == 0) o.AppendLine("    no " + string.Join(" / ", appPatterns) + " session here right now");
+                foreach (SessionInfo s in mine)
+                {
+                    string note = "";
+                    if (s.Changed) note = action == Audio.ActionUnmute ? "   <- unmuted just now" : "   <- muted just now";
+                    o.AppendLine("    " + FormatSession(s) + note);
+                }
+            }
+        }
+
+        private static void ShowStatus(StringBuilder o)
+        {
+            List<Process> watchers = OtherInstances();
+            if (watchers.Count == 0) o.AppendLine("Watcher:      not running");
+            foreach (Process p in watchers)
+            {
+                p.Refresh();
+                o.AppendLine(string.Format("Watcher:      running (pid {0}, {1:0.0} MB in RAM, {2:0.0} MB private)", p.Id, p.WorkingSet64 / 1048576.0, p.PrivateMemorySize64 / 1048576.0));
+            }
+            o.AppendLine("Login entry:  " + (File.Exists(StartupLnk) ? StartupLnk : "not installed"));
+            o.AppendLine();
+            Act(o, Audio.ActionReport);
+
+            string log = File.Exists(InstalledLog) ? InstalledLog : LogPath;
+            if (File.Exists(log))
+            {
+                string[] lines = File.ReadAllLines(log);
+                o.AppendLine();
+                o.AppendLine("Recent log:");
+                for (int i = Math.Max(0, lines.Length - 8); i < lines.Length; i++) o.AppendLine("    " + lines[i]);
+            }
+        }
+
+        private static void Install(StringBuilder o)
+        {
+            Directory.CreateDirectory(InstallDir);
+            StopOthers();
+
+            if (!SamePath(SelfPath, InstalledExe))
+            {
+                File.Copy(SelfPath, InstalledExe, true);
+                string source = Path.ChangeExtension(SelfPath, ".cs");
+                if (File.Exists(source)) File.Copy(source, InstalledSource, true);
+            }
+
+            CreateShortcut(StartupLnk, InstalledExe, extraArgs, InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
+
+            // Start it through the shortcut, exactly the way Windows does at login.
+            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            Process.Start(explorer, "\"" + StartupLnk + "\"");
+
+            Process started = null;
+            for (int i = 0; i < 20 && started == null; i++)
+            {
+                Thread.Sleep(500);
+                List<Process> running = OtherInstances();
+                if (running.Count > 0) started = running[0];
+            }
+
+            o.AppendLine("Installed:    " + InstalledExe);
+            o.AppendLine("Login entry:  " + StartupLnk);
+            if (started != null) o.AppendLine("Watcher:      running (pid " + started.Id + ")");
+            else o.AppendLine("Watcher:      did NOT start. Check --status.");
+        }
+
+        private static void Uninstall(StringBuilder o)
+        {
+            int stopped = StopOthers();
+            if (File.Exists(StartupLnk)) File.Delete(StartupLnk);
+            foreach (string file in new string[] { InstalledLog, InstalledSource, InstalledExe })
+            {
+                if (File.Exists(file) && !SamePath(file, SelfPath))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+            if (Directory.Exists(InstallDir) && Directory.GetFileSystemEntries(InstallDir).Length == 0) Directory.Delete(InstallDir);
+
+            o.AppendLine("Stopped " + stopped + " watcher(s) and removed the login entry.");
+            if (Directory.Exists(InstallDir)) o.AppendLine("Delete this folder to finish: " + InstallDir);
+            o.AppendLine("Discord stays muted on those devices until Windows resets it. Use --unmute to undo that now.");
+        }
+
+        private static void ShowHelp(StringBuilder o)
+        {
+            o.AppendLine(Title);
+            o.AppendLine();
+            o.AppendLine("  (no option)   Run the watcher.");
+            o.AppendLine("  --install     Copy to " + InstallDir + ", run at every login, start now.");
+            o.AppendLine("  --status      Watcher, login entry, current mute state, recent log.");
+            o.AppendLine("  --list        Every playback device and the apps on it.");
+            o.AppendLine("  --once        Mute once and exit.");
+            o.AppendLine("  --stop        Stop the watcher until the next login.");
+            o.AppendLine("  --unmute      Unmute on the target devices (use --stop first).");
+            o.AppendLine("  --uninstall   Stop the watcher and remove the login entry.");
+            o.AppendLine();
+            o.AppendLine("  --device \"<pattern>\" and --app <name> override the built-in targets.");
+        }
+
+        // ---- Plumbing -------------------------------------------------------
+
+        private static List<Process> OtherInstances()
+        {
+            List<Process> result = new List<Process>();
+            int self = (int)GetCurrentProcessId();
+            foreach (Process p in Process.GetProcessesByName(AppName))
+            {
+                if (p.Id != self) result.Add(p);
+            }
+            return result;
+        }
+
+        private static int StopOthers()
+        {
+            List<Process> others = OtherInstances();
+            foreach (Process p in others)
+            {
+                try
+                {
+                    p.Kill();
+                    p.WaitForExit(3000);
+                }
+                catch { }
+            }
+            return others.Count;
+        }
+
+        private static bool SamePath(string a, string b)
+        {
+            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void CreateShortcut(string linkPath, string target, string arguments, string workingDirectory, string description)
+        {
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            object shell = Activator.CreateInstance(shellType);
+            try
+            {
+                object link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
+                try
+                {
+                    Type linkType = link.GetType();
+                    linkType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { target });
+                    linkType.InvokeMember("Arguments", BindingFlags.SetProperty, null, link, new object[] { arguments });
+                    linkType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { workingDirectory });
+                    linkType.InvokeMember("Description", BindingFlags.SetProperty, null, link, new object[] { description });
+                    linkType.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+                }
+                finally { Marshal.ReleaseComObject(link); }
+            }
+            finally { Marshal.ReleaseComObject(shell); }
+        }
+
+        // Writes to the pipe or file when output is redirected, to the parent
+        // terminal when there is one, and to a message box otherwise.
+        private static void Print(string text)
+        {
+            IntPtr handle = GetStdHandle(-11);
+            bool redirected = handle != IntPtr.Zero && handle != new IntPtr(-1) && GetFileType(handle) != 0;
+            if (!redirected)
+            {
+                if (!AttachConsole(-1))
+                {
+                    MessageBoxW(IntPtr.Zero, text, Title, 0x40);
+                    return;
+                }
+                text = Environment.NewLine + text;
+            }
+            using (Stream stdout = Console.OpenStandardOutput())
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(text);
+                stdout.Write(bytes, 0, bytes.Length);
+                stdout.Flush();
+            }
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minimum, IntPtr maximum);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetStdHandle(int which);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetFileType(IntPtr handle);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int processId);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int MessageBoxW(IntPtr owner, string text, string caption, uint type);
+    }
+
+    // =========================================================================
+    // Windows Core Audio
+    // =========================================================================
+
+    internal sealed class DeviceInfo
+    {
+        public string Id;
+        public string Name;
+        public bool Target;
+    }
+
+    internal sealed class SessionInfo
+    {
+        public string DeviceId;
+        public string Device;
+        public bool TargetDevice;
+        public string App;
+        public bool TargetApp;
+        public uint ProcessId;
+        public string State;
+        public int Volume;
+        public bool Muted;
+        public bool Changed;
+    }
+
+    // One playback device this program is listening on. The COM objects must
+    // stay referenced or Windows stops sending notifications.
+    internal sealed class Registration
+    {
+        public string Name;
+        public IAudioSessionManager2 Manager;
+        public IAudioSessionEnumerator Sessions;
+    }
+
+    // Called by Windows on its own thread when any app opens audio on a device
+    // we listen on. It only wakes the main loop, which does the actual work.
+    [ComVisible(true)]
+    public sealed class SessionListener : IAudioSessionNotification
+    {
+        private readonly AutoResetEvent signal;
+
+        public SessionListener(AutoResetEvent signal)
+        {
+            this.signal = signal;
+        }
+
+        public int OnSessionCreated(IntPtr newSession)
+        {
+            signal.Set();
+            return 0;
+        }
+    }
+
+    internal delegate void LogWriter(string message);
+
+    internal static class Audio
+    {
+        public const int ActionReport = 0;
+        public const int ActionMute = 1;
+        public const int ActionUnmute = 2;
+
+        private static readonly string[] StateNames = { "Inactive", "Active", "Expired" };
+
+        private delegate void DeviceVisitor(IMMDevice device, string id, string name);
+
+        // Every active playback device, flagged when its name matches a pattern.
+        public static List<DeviceInfo> Devices(string[] devicePatterns)
+        {
+            List<DeviceInfo> results = new List<DeviceInfo>();
+            ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
+            {
+                DeviceInfo info = new DeviceInfo();
+                info.Id = id;
+                info.Name = name;
+                info.Target = MatchesAny(devicePatterns, name);
+                results.Add(info);
+            });
+            return results;
+        }
+
+        // Report mode lists the sessions of every playback device. Mute and
+        // unmute only look at matching devices and only touch matching apps.
+        public static List<SessionInfo> Scan(string[] devicePatterns, string[] appPatterns, int action)
+        {
+            List<SessionInfo> results = new List<SessionInfo>();
+            ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
+            {
+                bool target = MatchesAny(devicePatterns, name);
+                if (action != ActionReport && !target) return;
+                ScanDevice(device, id, name, target, appPatterns, action, results);
+            });
+            return results;
+        }
+
+        // Makes sure we are listening on every matching device that exists
+        // right now, and lets go of devices that disappeared or went stale.
+        public static void SyncRegistrations(string[] devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, LogWriter log)
+        {
+            List<string> present = new List<string>();
+            ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
+            {
+                if (!MatchesAny(devicePatterns, name)) return;
+                present.Add(id);
+
+                Registration existing;
+                if (registrations.TryGetValue(id, out existing))
+                {
+                    if (IsAlive(existing)) return;
+                    Drop(existing, listener);
+                    registrations.Remove(id);
+                }
+
+                Guid iid = typeof(IAudioSessionManager2).GUID;
+                object activated;
+                // 23 = CLSCTX_ALL
+                if (device.Activate(ref iid, 23, IntPtr.Zero, out activated) != 0 || activated == null) return;
+                IAudioSessionManager2 manager = (IAudioSessionManager2)activated;
+                IAudioSessionEnumerator sessions = null;
+                if (manager.RegisterSessionNotification(listener) != 0 ||
+                    manager.GetSessionEnumerator(out sessions) != 0 || sessions == null)
+                {
+                    Release(sessions);
+                    Release(manager);
+                    return;
+                }
+                // Windows only starts sending notifications once the sessions
+                // have been counted.
+                int count;
+                sessions.GetCount(out count);
+
+                Registration registration = new Registration();
+                registration.Name = name;
+                registration.Manager = manager;
+                registration.Sessions = sessions;
+                registrations[id] = registration;
+                log("Listening on " + name);
+            });
+
+            List<string> gone = new List<string>();
+            foreach (string id in registrations.Keys)
+            {
+                if (!present.Contains(id)) gone.Add(id);
+            }
+            foreach (string id in gone)
+            {
+                log("Device went away: " + registrations[id].Name);
+                Drop(registrations[id], listener);
+                registrations.Remove(id);
+            }
+        }
+
+        // A restart of the Windows audio service leaves old objects dead.
+        private static bool IsAlive(Registration registration)
+        {
+            IAudioSessionEnumerator probe = null;
+            try
+            {
+                return registration.Manager.GetSessionEnumerator(out probe) == 0;
+            }
+            catch { return false; }
+            finally { Release(probe); }
+        }
+
+        private static void Drop(Registration registration, IAudioSessionNotification listener)
+        {
+            try { registration.Manager.UnregisterSessionNotification(listener); } catch { }
+            Release(registration.Sessions);
+            Release(registration.Manager);
+        }
+
+        private static void ForEachRenderDevice(DeviceVisitor visit)
+        {
+            IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
+            IMMDeviceCollection devices = null;
+            try
+            {
+                // 0 = eRender (playback), 1 = DEVICE_STATE_ACTIVE
+                int hr = enumerator.EnumAudioEndpoints(0, 1, out devices);
+                if (hr != 0) Marshal.ThrowExceptionForHR(hr);
+                uint count;
+                devices.GetCount(out count);
+                for (uint i = 0; i < count; i++)
+                {
+                    IMMDevice device = null;
+                    try
+                    {
+                        if (devices.Item(i, out device) != 0 || device == null) continue;
+                        string id;
+                        device.GetId(out id);
+                        visit(device, id ?? "", FriendlyName(device));
+                    }
+                    finally { Release(device); }
+                }
+            }
+            finally
+            {
+                Release(devices);
+                Release(enumerator);
+            }
+        }
+
+        private static void ScanDevice(IMMDevice device, string id, string name, bool target, string[] appPatterns, int action, List<SessionInfo> results)
+        {
+            Guid iid = typeof(IAudioSessionManager2).GUID;
+            object activated;
+            if (device.Activate(ref iid, 23, IntPtr.Zero, out activated) != 0 || activated == null) return;
+            IAudioSessionManager2 manager = (IAudioSessionManager2)activated;
+            IAudioSessionEnumerator sessions = null;
+            try
+            {
+                if (manager.GetSessionEnumerator(out sessions) != 0 || sessions == null) return;
+                int count;
+                sessions.GetCount(out count);
+                for (int i = 0; i < count; i++)
+                {
+                    IAudioSessionControl2 control = null;
+                    try
+                    {
+                        if (sessions.GetSession(i, out control) != 0 || control == null) continue;
+
+                        uint pid;
+                        control.GetProcessId(out pid);
+                        bool systemSounds = control.IsSystemSoundsSession() == 0;
+                        int state;
+                        control.GetState(out state);
+
+                        // Same COM object, second interface. Released once below.
+                        ISimpleAudioVolume volume = (ISimpleAudioVolume)control;
+                        bool muted;
+                        volume.GetMute(out muted);
+                        float level;
+                        volume.GetMasterVolume(out level);
+
+                        SessionInfo info = new SessionInfo();
+                        info.DeviceId = id;
+                        info.Device = name;
+                        info.TargetDevice = target;
+                        info.App = systemSounds ? "System Sounds" : ProcessName(pid);
+                        info.TargetApp = !systemSounds && MatchesAny(appPatterns, info.App);
+                        info.ProcessId = pid;
+                        info.State = state >= 0 && state < StateNames.Length ? StateNames[state] : state.ToString();
+                        info.Volume = (int)Math.Round(level * 100);
+
+                        if (target && info.TargetApp)
+                        {
+                            Guid context = Guid.Empty;
+                            if (action == ActionMute && !muted)
+                            {
+                                info.Changed = volume.SetMute(true, ref context) == 0;
+                                if (info.Changed) muted = true;
+                            }
+                            else if (action == ActionUnmute && muted)
+                            {
+                                info.Changed = volume.SetMute(false, ref context) == 0;
+                                if (info.Changed) muted = false;
+                            }
+                        }
+
+                        info.Muted = muted;
+                        results.Add(info);
+                    }
+                    catch (InvalidCastException) { }
+                    finally { Release(control); }
+                }
+            }
+            finally
+            {
+                Release(sessions);
+                Release(manager);
+            }
+        }
+
+        private static string FriendlyName(IMMDevice device)
+        {
+            IPropertyStore store = null;
+            try
+            {
+                // 0 = STGM_READ
+                if (device.OpenPropertyStore(0, out store) != 0 || store == null) return "";
+                PROPERTYKEY key = new PROPERTYKEY();
+                key.fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+                key.pid = 14; // PKEY_Device_FriendlyName
+                PROPVARIANT value;
+                if (store.GetValue(ref key, out value) != 0) return "";
+                try
+                {
+                    // 31 = VT_LPWSTR
+                    return value.vt == 31 ? (Marshal.PtrToStringUni(value.pointer) ?? "") : "";
+                }
+                finally { PropVariantClear(ref value); }
+            }
+            finally { Release(store); }
+        }
+
+        // File name of the process without ".exe", for example "Discord".
+        private static string ProcessName(uint pid)
+        {
+            // 0x1000 = PROCESS_QUERY_LIMITED_INFORMATION
+            IntPtr process = OpenProcess(0x1000, false, pid);
+            if (process == IntPtr.Zero) return "(exited)";
+            try
+            {
+                StringBuilder path = new StringBuilder(1024);
+                uint size = (uint)path.Capacity;
+                if (!QueryFullProcessImageName(process, 0, path, ref size)) return "(unknown)";
+                return Path.GetFileNameWithoutExtension(path.ToString());
+            }
+            finally { CloseHandle(process); }
+        }
+
+        private static bool MatchesAny(string[] patterns, string value)
+        {
+            foreach (string pattern in patterns)
+            {
+                if (!string.IsNullOrEmpty(pattern) && WildcardMatch(pattern, value ?? "")) return true;
+            }
+            return false;
+        }
+
+        // Case-insensitive match where * is any run of characters and ? is one.
+        private static bool WildcardMatch(string pattern, string text)
+        {
+            int p = 0, t = 0, star = -1, mark = 0;
+            while (t < text.Length)
+            {
+                if (p < pattern.Length && pattern[p] == '*')
+                {
+                    star = p++;
+                    mark = t;
+                }
+                else if (p < pattern.Length && (pattern[p] == '?' || char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(text[t])))
+                {
+                    p++;
+                    t++;
+                }
+                else if (star != -1)
+                {
+                    p = star + 1;
+                    t = ++mark;
+                }
+                else return false;
+            }
+            while (p < pattern.Length && pattern[p] == '*') p++;
+            return p == pattern.Length;
+        }
+
+        private static void Release(object comObject)
+        {
+            if (comObject == null) return;
+            try { Marshal.ReleaseComObject(comObject); } catch { }
+        }
+
+        [DllImport("ole32.dll")]
+        private static extern int PropVariantClear(ref PROPVARIANT value);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+    }
+
+    // ---- COM declarations ---------------------------------------------------
+    // Interfaces only declare the vtable slots up to the last one that is used.
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PROPERTYKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    internal struct PROPVARIANT
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr pointer;
+    }
+
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    internal class MMDeviceEnumeratorComObject { }
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMMDeviceEnumerator
+    {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, uint stateMask, out IMMDeviceCollection devices);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMMDeviceCollection
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int Item(uint index, out IMMDevice device);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMMDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, uint clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
+        [PreserveSig] int OpenPropertyStore(uint access, out IPropertyStore properties);
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PROPERTYKEY key);
+        [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT value);
+    }
+
+    [ComImport, Guid("641DD20B-4D41-49CC-ABA3-174B9477BB08"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    public interface IAudioSessionNotification
+    {
+        [PreserveSig] int OnSessionCreated(IntPtr newSession);
+    }
+
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioSessionManager2
+    {
+        [PreserveSig] int UnusedGetAudioSessionControl();
+        [PreserveSig] int UnusedGetSimpleAudioVolume();
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator sessions);
+        [PreserveSig] int RegisterSessionNotification(IAudioSessionNotification notification);
+        [PreserveSig] int UnregisterSessionNotification(IAudioSessionNotification notification);
+    }
+
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioSessionEnumerator
+    {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, out IAudioSessionControl2 session);
+    }
+
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAudioSessionControl2
+    {
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int UnusedGetDisplayName();
+        [PreserveSig] int UnusedSetDisplayName();
+        [PreserveSig] int UnusedGetIconPath();
+        [PreserveSig] int UnusedSetIconPath();
+        [PreserveSig] int UnusedGetGroupingParam();
+        [PreserveSig] int UnusedSetGroupingParam();
+        [PreserveSig] int UnusedRegisterAudioSessionNotification();
+        [PreserveSig] int UnusedUnregisterAudioSessionNotification();
+        [PreserveSig] int UnusedGetSessionIdentifier();
+        [PreserveSig] int UnusedGetSessionInstanceIdentifier();
+        [PreserveSig] int GetProcessId(out uint pid);
+        [PreserveSig] int IsSystemSoundsSession();
+    }
+
+    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface ISimpleAudioVolume
+    {
+        [PreserveSig] int SetMasterVolume(float level, ref Guid eventContext);
+        [PreserveSig] int GetMasterVolume(out float level);
+        [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid eventContext);
+        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+}
