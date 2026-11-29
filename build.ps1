@@ -76,6 +76,11 @@ function Assert-Signed([string]$path, $signing) {
     if ($signature.Status -ne 'Valid') {
         throw "Signature check failed for ${path}: $($signature.Status). $($signature.StatusMessage)"
     }
+    # A catalog signature only vouches for this machine's copy and does not
+    # travel with the published file.
+    if ($signature.SignatureType -ne 'Authenticode') {
+        throw "Signature on $path is $($signature.SignatureType), not an embedded Authenticode signature"
+    }
     if ($signature.SignerCertificate.Thumbprint -ne $signing.Thumbprint) {
         throw "Signed by $($signature.SignerCertificate.Thumbprint), expected $($signing.Thumbprint)"
     }
