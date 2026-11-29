@@ -783,12 +783,29 @@ namespace DiscordStreamMute
 
             string temp = path + ".tmp";
             File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
+
             // File.Replace leaves a moment where the file does not exist. This
-            // swaps it in one step, so the watcher never sees a gap.
-            if (!MoveFileEx(temp, path, 1)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            // swaps it in one step, so the watcher never sees a gap. Windows
+            // refuses the swap while any program has settings.txt open, even
+            // just to read it, so a reader passing by is waited out for half
+            // a second.
+            int error = 0;
+            bool busy = true;
+            for (int attempt = 0; attempt < 20 && busy; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(25);
+                // 1 = MOVEFILE_REPLACE_EXISTING
+                if (MoveFileEx(temp, path, 1)) return;
+                error = Marshal.GetLastWin32Error();
+                // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION
+                busy = error == 5 || error == 32;
+            }
+
+            try { File.Delete(temp); } catch { }
+            throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")."
+                + (busy ? " Another program may have the file open. Close it and try again." : ""));
         }
 
-        // 1 = MOVEFILE_REPLACE_EXISTING
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool MoveFileEx(string from, string to, uint flags);
     }
