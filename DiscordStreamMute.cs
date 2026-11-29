@@ -3,7 +3,8 @@
 // Keeps Discord muted on the playback devices you pick (the Wave:XLR and Arctis
 // until you pick others), so friends do not hear themselves and your mic while you
 // screen share with Wave Link running. Windows tells this program the moment an
-// app opens audio on those devices, so it sits idle in between. A slow safety scan catches anything that was missed.
+// app opens audio on those devices, so it sits idle in between. A slow safety
+// scan catches anything that was missed.
 //
 // Build (the compiler ships with Windows, nothing to install):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /optimize+ /out:DiscordStreamMute.exe DiscordStreamMute.cs
@@ -19,7 +20,7 @@
 //   DiscordStreamMute.exe --once        Mute once and exit.
 //   DiscordStreamMute.exe --stop        Stop the watcher until the next login.
 //   DiscordStreamMute.exe --unmute      Unmute Discord on the target devices (use --stop first).
-//   DiscordStreamMute.exe --uninstall   Stop the watcher and remove the login entry.
+//   DiscordStreamMute.exe --uninstall   Stop the watcher, unmute on the picked devices, remove the login entry and files.
 //
 // What gets muted lives in settings.txt next to the exe (for the installed copy,
 // %LOCALAPPDATA%\DiscordStreamMute\settings.txt). It is created from the built-in
@@ -41,7 +42,7 @@ using System.Text;
 using System.Threading;
 
 [assembly: AssemblyTitle("Discord Stream Mute")]
-[assembly: AssemblyDescription("Keeps Discord muted on the Wave:XLR and Arctis playback devices")]
+[assembly: AssemblyDescription(DiscordStreamMute.Program.Description)]
 [assembly: AssemblyProduct("Discord Stream Mute")]
 [assembly: AssemblyVersion("1.1.0.0")]
 [assembly: AssemblyFileVersion("1.1.0.0")]
@@ -67,6 +68,7 @@ namespace DiscordStreamMute
 
         private const string AppName = "DiscordStreamMute";
         private const string Title = "Discord Stream Mute";
+        internal const string Description = "Keeps Discord muted on the playback devices you pick";
 
         private static readonly string SelfPath = Assembly.GetExecutingAssembly().Location;
         private static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
@@ -111,21 +113,22 @@ namespace DiscordStreamMute
             }
 
             StringBuilder output = new StringBuilder();
+            string notConnected = devices.Count == 0 ? "(saved, not connected)" : "(not connected)";
             int exitCode = 0;
             try
             {
                 switch (mode)
                 {
-                    case "list": ShowList(output, OneShot(devices, apps)); break;
-                    case "once": Act(output, OneShot(devices, apps), Audio.ActionMute); break;
+                    case "list": ShowList(output, OneShot(devices, apps), notConnected); break;
+                    case "once": Act(output, OneShot(devices, apps), Audio.ActionMute, notConnected); break;
                     case "unmute":
                         if (OtherInstances().Count > 0)
                         {
                             output.AppendLine("Warning: the watcher is running and will mute Discord again within seconds. Use --stop first.");
                         }
-                        Act(output, OneShot(devices, apps), Audio.ActionUnmute);
+                        Act(output, OneShot(devices, apps), Audio.ActionUnmute, notConnected);
                         break;
-                    case "status": ShowStatus(output, OneShot(devices, apps)); break;
+                    case "status": ShowStatus(output, OneShot(devices, apps), notConnected); break;
                     case "add-device": PickDevice(output, pickTarget, true); break;
                     case "remove-device": PickDevice(output, pickTarget, false); break;
                     case "stop":
@@ -272,7 +275,6 @@ namespace DiscordStreamMute
             return "Devices: " + string.Join(" | ", settings.Devices.ToArray()) + ". Apps: " + string.Join(", ", settings.Apps.ToArray()) + ".";
         }
 
-        // --device and --app replace the saved targets for this run only.
         private static Settings OneShot(List<string> devices, List<string> apps)
         {
             Settings settings = SettingsFile.Load(SettingsFile.DefaultPath);
@@ -294,7 +296,7 @@ namespace DiscordStreamMute
             return byName != 0 ? byName : a.ProcessId.CompareTo(b.ProcessId);
         }
 
-        private static void ShowList(StringBuilder o, Settings settings)
+        private static void ShowList(StringBuilder o, Settings settings, string notConnected)
         {
             List<SessionInfo> sessions = Audio.Scan(settings, Audio.ActionReport);
             o.AppendLine("Playback devices and the apps on them. [x] marks what gets muted.");
@@ -304,7 +306,7 @@ namespace DiscordStreamMute
                 string id = device.Id;
                 if (!device.Connected)
                 {
-                    o.AppendLine("[x] " + device.Name + "   (saved, not connected)");
+                    o.AppendLine("[x] " + device.Name + "   " + notConnected);
                     o.AppendLine();
                     continue;
                 }
@@ -320,18 +322,23 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void Act(StringBuilder o, Settings settings, int action)
+        private static void Act(StringBuilder o, Settings settings, int action, string notConnected)
         {
-            List<DeviceInfo> targets = DevicePicker.List(settings).FindAll(delegate(DeviceInfo d) { return d.Connected && d.Picked; });
+            List<DeviceInfo> targets = DevicePicker.List(settings).FindAll(delegate(DeviceInfo d) { return d.Picked; });
             if (targets.Count == 0)
             {
-                o.AppendLine("No playback device matches: " + string.Join(" | ", settings.Devices.ToArray()) + ". Use --list to see the device names.");
+                o.AppendLine("No devices picked. Use --list to see the device names and --add-device to pick one.");
                 return;
             }
             List<SessionInfo> hits = Audio.Scan(settings, action).FindAll(delegate(SessionInfo s) { return s.TargetApp; });
             hits.Sort(CompareSessions);
             foreach (DeviceInfo target in targets)
             {
+                if (!target.Connected)
+                {
+                    o.AppendLine(target.Name + "   " + notConnected);
+                    continue;
+                }
                 string id = target.Id;
                 o.AppendLine(target.Name);
                 List<SessionInfo> mine = hits.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
@@ -400,7 +407,7 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void ShowStatus(StringBuilder o, Settings settings)
+        private static void ShowStatus(StringBuilder o, Settings settings, string notConnected)
         {
             List<Process> watchers = OtherInstances();
             if (watchers.Count == 0) o.AppendLine("Watcher:      not running");
@@ -412,7 +419,7 @@ namespace DiscordStreamMute
             o.AppendLine("Login entry:  " + (File.Exists(StartupLnk) ? StartupLnk : "not installed"));
             o.AppendLine("Settings:     " + SettingsFile.DefaultPath);
             o.AppendLine();
-            Act(o, settings, Audio.ActionReport);
+            Act(o, settings, Audio.ActionReport, notConnected);
 
             string log = File.Exists(InstalledLog) ? InstalledLog : LogPath;
             if (File.Exists(log))
@@ -455,7 +462,7 @@ namespace DiscordStreamMute
                 if (File.Exists(source)) File.Copy(source, InstalledSource, true);
             }
 
-            CreateShortcut(StartupLnk, InstalledExe, "--watch", InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
+            CreateShortcut(StartupLnk, InstalledExe, "--watch", InstallDir, Description);
 
             // Start it through the shortcut, exactly the way Windows does at login.
             string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
@@ -600,7 +607,7 @@ namespace DiscordStreamMute
             o.AppendLine("  --once        Mute once and exit.");
             o.AppendLine("  --stop        Stop the watcher until the next login.");
             o.AppendLine("  --unmute      Unmute on the target devices (use --stop first).");
-            o.AppendLine("  --uninstall   Stop the watcher and remove the login entry.");
+            o.AppendLine("  --uninstall   Stop the watcher, unmute on the picked devices, remove the login entry and files.");
             o.AppendLine();
             o.AppendLine("  What gets muted is saved in " + SettingsFile.DefaultPath + ".");
             o.AppendLine("  --device \"<pattern>\" and --app <name> go with --install to save them there,");
