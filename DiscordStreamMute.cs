@@ -72,8 +72,10 @@ namespace DiscordStreamMute
         private static readonly string StartupLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), Title + ".lnk");
         private static readonly string LogPath = Path.Combine(Path.GetDirectoryName(SelfPath), AppName + ".log");
 
-        // Kept in a field so the garbage collector cannot take it while the
-        // watcher loop runs.
+        // Kept in fields so the garbage collector cannot take them while the
+        // watcher loop runs. A local that is never read again is collected, and
+        // a collected mutex lets a second watcher start.
+        private static Mutex watcherMutex;
         private static FileSystemWatcher settingsWatcher;
 
         [MTAThread]
@@ -143,7 +145,7 @@ namespace DiscordStreamMute
         private static void RunWatcher()
         {
             bool owned;
-            Mutex mutex = new Mutex(true, "Local\\" + AppName + ".Watcher", out owned);
+            watcherMutex = new Mutex(true, "Local\\" + AppName + ".Watcher", out owned);
             if (!owned) return; // a watcher is already running
 
             LiveSettings live = new LiveSettings(SettingsFile.DefaultPath, Log);
