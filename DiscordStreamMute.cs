@@ -308,7 +308,7 @@ namespace DiscordStreamMute
                     o.AppendLine();
                     continue;
                 }
-                o.AppendLine((device.Picked ? "[x] " : "[ ] ") + device.Name);
+                o.AppendLine((device.Picked ? "[x] " : "[ ] ") + device.Name + (device.VoiceChat ? "   (the call itself plays here: leave it unpicked)" : ""));
                 List<SessionInfo> mine = sessions.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
                 mine.Sort(CompareSessions);
                 if (mine.Count == 0) o.AppendLine("        (no app sessions)");
@@ -385,6 +385,13 @@ namespace DiscordStreamMute
                         o.AppendLine("    Edit " + SettingsFile.DefaultPath + " to change the pattern.");
                     }
                     break;
+            }
+
+            foreach (DeviceInfo d in result.Devices)
+            {
+                if (!d.VoiceChat) continue;
+                o.AppendLine("Warning: Discord plays the call itself on " + d.Name + ". With it picked, you no longer hear voice chat.");
+                o.AppendLine("    Undo with --remove-device \"" + name + "\"");
             }
         }
 
@@ -925,6 +932,16 @@ namespace DiscordStreamMute
         // process cannot lose each other's change.
         private static readonly object gate = new object();
 
+        // Devices Discord plays the call itself on. Muting Discord on a
+        // headphone device only keeps the call out of a screen share. Muting it
+        // on one of these silences the call for the user.
+        private static readonly string[] VoiceChatDevices = { "Voice chat (Elgato Virtual Audio)" };
+
+        public static bool IsVoiceChat(string deviceName)
+        {
+            return Audio.MatchesAny(VoiceChatDevices, deviceName);
+        }
+
         // One row per active playback device, then one per saved entry that
         // covers none of them, marked not connected so an unplugged headset
         // can still be unpicked.
@@ -938,6 +955,7 @@ namespace DiscordStreamMute
                 row.Id = device.Key;
                 row.Name = name;
                 row.Connected = true;
+                row.VoiceChat = IsVoiceChat(name);
                 row.CoveredBy = settings.Devices.FindAll(delegate(string entry) { return Audio.Matches(entry, name); });
                 rows.Add(row);
             }
@@ -947,6 +965,7 @@ namespace DiscordStreamMute
                 if (rows.Exists(delegate(DeviceInfo present) { return present.CoveredBy.Contains(saved); })) continue;
                 DeviceInfo row = new DeviceInfo();
                 row.Name = saved;
+                row.VoiceChat = IsVoiceChat(saved);
                 row.CoveredBy.Add(saved);
                 rows.Add(row);
             }
@@ -1082,6 +1101,9 @@ namespace DiscordStreamMute
         public string Id;
         public string Name;
         public bool Connected;
+
+        // Picking this one mutes the call itself (see DevicePicker.IsVoiceChat).
+        public bool VoiceChat;
 
         // The saved entries that cover this device: its own name, or patterns
         // written by hand in settings.txt.
