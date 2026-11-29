@@ -16,22 +16,42 @@ $ErrorActionPreference = 'Stop'
 
 function Get-SigningConfig {
     $file = Join-Path $PSScriptRoot 'signing.json'
-    $saved = if (Test-Path -LiteralPath $file) {
-        Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
-    } else {
-        [pscustomobject]@{}
+    $envThumbprint = $env:DSM_SIGN_THUMBPRINT
+    $envTimestamp = $env:DSM_TIMESTAMP_URL
+    $hasFile = Test-Path -LiteralPath $file
+    if ([string]::IsNullOrEmpty($envThumbprint) -and [string]::IsNullOrEmpty($envTimestamp) -and -not $hasFile) {
+        return $null
     }
 
-    $thumbprint = if ($env:DSM_SIGN_THUMBPRINT) { $env:DSM_SIGN_THUMBPRINT } else { $saved.thumbprint }
-    if (-not $thumbprint) { return $null }
+    $saved = $null
+    if ($hasFile) {
+        $text = Get-Content -Raw -LiteralPath $file
+        if ([string]::IsNullOrWhiteSpace($text)) { throw "Signing is configured but $file is empty." }
+        $saved = $text | ConvertFrom-Json
+    }
 
-    $timestampUrl = if ($env:DSM_TIMESTAMP_URL) { $env:DSM_TIMESTAMP_URL }
-        elseif ($saved.timestampUrl) { $saved.timestampUrl }
+    # Once signing is configured, a missing or malformed thumbprint must fail the
+    # build, not quietly produce an unsigned exe that -Release would publish.
+    if (-not [string]::IsNullOrEmpty($envThumbprint)) {
+        $raw = $envThumbprint
+        $where = 'the DSM_SIGN_THUMBPRINT environment variable'
+    } else {
+        $raw = if ($saved -is [pscustomobject]) { $saved.thumbprint } else { $null }
+        $where = if ($hasFile) { $file } else { 'the DSM_SIGN_THUMBPRINT environment variable (not set)' }
+    }
+    # Thumbprints copied from certificate dialogs carry spaces, lowercase and
+    # invisible direction marks.
+    $thumbprint = ([string]$raw -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+    if ($thumbprint.Length -ne 40) {
+        throw "Signing is configured but the thumbprint in $where is not a 40 character SHA-1 hex string (found $($thumbprint.Length) hex characters)."
+    }
+
+    $timestampUrl = if ($envTimestamp) { $envTimestamp }
+        elseif ($saved -is [pscustomobject] -and $saved.timestampUrl) { $saved.timestampUrl }
         else { 'http://time.certum.pl' }
 
     [pscustomobject]@{
-        # Thumbprints copied from certificate dialogs carry spaces and lowercase.
-        Thumbprint   = ($thumbprint -replace '[^0-9A-Fa-f]', '').ToUpperInvariant()
+        Thumbprint   = $thumbprint
         TimestampUrl = $timestampUrl
     }
 }

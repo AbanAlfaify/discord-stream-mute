@@ -107,7 +107,8 @@ SHA-256 digest and an RFC 3161 timestamp from `http://time.certum.pl`. Set
 `DSM_TIMESTAMP_URL`, or `timestampUrl` in `signing.json`, to use another
 timestamp server. The build fails unless the signature is valid, comes from
 that certificate and is timestamped, so `-Release` cannot publish an unsigned
-or broken exe while a certificate is configured.
+or broken exe while a certificate is configured. A `signing.json` or timestamp
+setting without a valid 40 character thumbprint stops the build.
 
 ## Watch out
 
