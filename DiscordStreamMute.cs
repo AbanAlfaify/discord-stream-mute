@@ -841,6 +841,9 @@ namespace DiscordStreamMute
     // is the case halfway through a save and for an empty or deleted file.
     internal sealed class LiveSettings
     {
+        // No file has this length, and neither does a missing one (-1).
+        private const long NeverRead = -2;
+
         public readonly string FilePath;
         private readonly LogWriter log;
         private DateTime stampTime;
@@ -864,6 +867,11 @@ namespace DiscordStreamMute
             catch (Exception ex)
             {
                 Current = SettingsFile.Defaults();
+                // The stamp read above belongs to a file that was never
+                // applied. A lock that is let go does not change the stamp, so
+                // keeping it would leave the defaults in place until the next
+                // write. Forgetting it makes every pass try again.
+                stampLength = NeverRead;
                 lastProblem = ex.Message;
                 log("Settings not applied: " + ex.Message + " Using the built-in defaults until it is fixed.");
             }
