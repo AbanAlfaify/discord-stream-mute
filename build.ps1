@@ -3,11 +3,13 @@
 #   .\build.ps1            Build only.
 #   .\build.ps1 -Install   Build, then install it to run at every login and start it.
 #   .\build.ps1 -Release   Build, then publish the exe as a GitHub release. Commit and push first.
+#   .\build.ps1 -Test      Build, then DiscordStreamMute.Tests.exe from the same sources plus tests\,
+#                          entered at tests\ui\TestProgram.cs, so no test mode ships in the exe.
 #
 # The watcher is src\core plus src\Program.cs and must stay small, so src\core is
 # compiled alone first, against System.dll only. A WinForms or System.Drawing
 # reference in core fails that compile, and with it the build.
-param([switch]$Install, [switch]$Release)
+param([switch]$Install, [switch]$Release, [switch]$Test)
 
 $ErrorActionPreference = 'Stop'
 
@@ -37,6 +39,15 @@ if ($LASTEXITCODE -ne 0) {
     throw "Build failed (csc exit code $LASTEXITCODE)"
 }
 "Built $output"
+
+if ($Test) {
+    $tests = Join-Path $PSScriptRoot 'DiscordStreamMute.Tests.exe'
+    & $csc /nologo /target:exe /platform:x64 "/out:$tests" /main:DiscordStreamMute.Tests.TestProgram "/recurse:$source\*.cs" "/recurse:$PSScriptRoot\tests\*.cs"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Test build failed (csc exit code $LASTEXITCODE)"
+    }
+    "Built $tests"
+}
 
 if ($Install) {
     # The exe has no window, so pipe its output to see it.

@@ -4,7 +4,8 @@
 #                                         with tools\baseline-memory.txt. Fails if WinForms or System.Drawing
 #                                         is loaded in the watcher.
 #   .\tools\verify.ps1 -Memory -Record    The same, then write the result as the new baseline.
-#   -Unit, -Shots, -Live                  Not built yet.
+#   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures.
+#   -Live                                 Not built yet.
 #
 # The watcher mutex is machine-wide until the core unit scopes it per copy, so -Memory refuses to run while any
 # DiscordStreamMute process is running. Stop the installed watcher first with its own exe and --stop, and
@@ -151,13 +152,24 @@ function Test-Memory {
     }
 }
 
+function Build-Tests {
+    & (Join-Path $PSScriptRoot '..\build.ps1') -Test | Out-Host
+    return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\DiscordStreamMute.Tests.exe')).Path
+}
+
+function Test-Unit([string]$testsExe) {
+    & $testsExe unit | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "the presenter tests failed (exit code $LASTEXITCODE)" }
+}
+
 if (-not ($Unit -or $Shots -or $Live -or $Memory)) {
-    Write-Host 'Pick a check: -Memory (the others are not built yet).'
+    Write-Host 'Pick a check: -Unit or -Memory (-Shots and -Live are not built yet).'
     exit 2
 }
-foreach ($notBuilt in @(@('Unit', $Unit), @('Shots', $Shots), @('Live', $Live))) {
+foreach ($notBuilt in @(@('Shots', $Shots), @('Live', $Live))) {
     if ($notBuilt[1]) { Fail "-$($notBuilt[0]) is not built yet" }
 }
+if ($Unit) { Test-Unit (Build-Tests) }
 if ($Memory) { Test-Memory }
 
 if ($failed) { exit 1 }
