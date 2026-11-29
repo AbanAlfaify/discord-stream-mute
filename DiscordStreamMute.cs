@@ -384,6 +384,11 @@ namespace DiscordStreamMute
                         o.AppendLine("Still picked: " + name + " is covered by the pattern " + covering + " in " + SettingsFile.FileName + ", which also covers other devices.");
                         o.AppendLine("    Edit " + SettingsFile.DefaultPath + " to change the pattern.");
                     }
+                    if (result.WatcherBusy)
+                    {
+                        o.AppendLine("Warning: the watcher did not finish its pass in " + DevicePicker.UnpickWaitMs / 1000 + " seconds, so it may mute Discord there once more.");
+                        o.AppendLine("    If it stays muted: --unmute --device \"" + name + "\"");
+                    }
                     break;
             }
 
@@ -431,15 +436,19 @@ namespace DiscordStreamMute
                 if (File.Exists(source)) File.Copy(source, InstalledSource, true);
             }
 
-            // An install keeps the picks of the one before it. Only --device and
-            // --app change them.
-            Settings settings = SettingsFile.Load(InstalledSettings);
-            if (devices.Count > 0 || apps.Count > 0)
+            Settings settings;
+            SettingsLock.Enter();
+            try
             {
-                if (devices.Count > 0) settings.Devices = devices;
-                if (apps.Count > 0) settings.Apps = apps;
-                SettingsFile.Save(InstalledSettings, settings);
+                settings = SettingsFile.Load(InstalledSettings);
+                if (devices.Count > 0 || apps.Count > 0)
+                {
+                    if (devices.Count > 0) settings.Devices = devices;
+                    if (apps.Count > 0) settings.Apps = apps;
+                    SettingsFile.Save(InstalledSettings, settings);
+                }
             }
+            finally { SettingsLock.Exit(); }
 
             CreateShortcut(StartupLnk, InstalledExe, "--watch", InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
 
@@ -684,9 +693,19 @@ namespace DiscordStreamMute
         {
             if (!File.Exists(path))
             {
-                Settings seeded = Defaults();
-                Save(path, seeded);
-                return seeded;
+                SettingsLock.Enter();
+                try
+                {
+                    // Looked at again under the lock: another process may
+                    // have created the file and picked into it meanwhile.
+                    if (!File.Exists(path))
+                    {
+                        Settings seeded = Defaults();
+                        Save(path, seeded);
+                        return seeded;
+                    }
+                }
+                finally { SettingsLock.Exit(); }
             }
             Settings settings;
             string problem;
@@ -781,29 +800,36 @@ namespace DiscordStreamMute
             foreach (string device in settings.Devices) text.AppendLine("device = " + device);
             foreach (string app in settings.Apps) text.AppendLine("app = " + app);
 
-            string temp = path + ".tmp";
-            File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
-
-            // File.Replace leaves a moment where the file does not exist. This
-            // swaps it in one step, so the watcher never sees a gap. Windows
-            // refuses the swap while any program has settings.txt open, even
-            // just to read it, so a reader passing by is waited out for half
-            // a second.
-            int error = 0;
-            bool busy = true;
-            for (int attempt = 0; attempt < 20 && busy; attempt++)
+            // Every writer stages through the same .tmp, so the lock is taken
+            // here too, for a caller that saves without having read first.
+            SettingsLock.Enter();
+            try
             {
-                if (attempt > 0) Thread.Sleep(25);
-                // 1 = MOVEFILE_REPLACE_EXISTING
-                if (MoveFileEx(temp, path, 1)) return;
-                error = Marshal.GetLastWin32Error();
-                // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION
-                busy = error == 5 || error == 32;
-            }
+                string temp = path + ".tmp";
+                File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
 
-            try { File.Delete(temp); } catch { }
-            throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")."
-                + (busy ? " Another program may have the file open. Close it and try again." : ""));
+                // File.Replace leaves a moment where the file does not exist.
+                // This swaps it in one step, so the watcher never sees a gap.
+                // Windows refuses the swap while any program has settings.txt
+                // open, even just to read it, so a reader passing by is
+                // waited out for half a second.
+                int error = 0;
+                bool busy = true;
+                for (int attempt = 0; attempt < 20 && busy; attempt++)
+                {
+                    if (attempt > 0) Thread.Sleep(25);
+                    // 1 = MOVEFILE_REPLACE_EXISTING
+                    if (MoveFileEx(temp, path, 1)) return;
+                    error = Marshal.GetLastWin32Error();
+                    // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION
+                    busy = error == 5 || error == 32;
+                }
+
+                try { File.Delete(temp); } catch { }
+                throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")."
+                    + (busy ? " Another program may have the file open. Close it and try again." : ""));
+            }
+            finally { SettingsLock.Exit(); }
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -939,15 +965,19 @@ namespace DiscordStreamMute
 
         // Sessions that were muted on a device just unpicked and are unmuted now.
         public List<SessionInfo> Unmuted = new List<SessionInfo>();
+
+        // After an unpick: the watcher was stuck in a pass that began on the
+        // old settings, so it may still mute the device once more. Nothing
+        // unmutes it again after that.
+        public bool WatcherBusy;
     }
 
-    // Everything a device picker UI calls. All of it blocks for a few
-    // milliseconds of COM and file work, so call it off the UI thread.
+    // Everything a device picker UI calls. All of it does COM and file work,
+    // so call it off the UI thread: a few milliseconds as a rule, and up to
+    // UnpickWaitMs for an unpick that meets a stuck watcher.
     internal static class DevicePicker
     {
-        // Held across a read-modify-write of settings.txt, so two picks in this
-        // process cannot lose each other's change.
-        private static readonly object gate = new object();
+        public const int UnpickWaitMs = 15000;
 
         // Devices Discord plays the call itself on. Muting Discord on a
         // headphone device only keeps the call out of a screen share. Muting it
@@ -995,13 +1025,15 @@ namespace DiscordStreamMute
         // unpicking it removes only the saved entry with that exact text.
         public static PickResult SetPicked(string nameOrPattern, bool picked)
         {
-            lock (gate)
+            SettingsLock.Enter();
+            try
             {
                 string path = SettingsFile.DefaultPath;
                 Settings settings = SettingsFile.Load(path);
                 string text = Audio.CleanName(nameOrPattern);
                 return picked ? Pick(path, settings, text) : Unpick(path, settings, text);
             }
+            finally { SettingsLock.Exit(); }
         }
 
         private static PickResult Pick(string path, Settings settings, string text)
@@ -1023,7 +1055,9 @@ namespace DiscordStreamMute
 
         // Unpicking also unmutes the apps on the device once. The file is
         // saved first, then the apps are unmuted, with the watcher held between
-        // passes: no pass can mute again from the old settings.
+        // passes: no pass can mute again from the old settings. A pass that
+        // is still running after UnpickWaitMs is not waited for any longer,
+        // and the result says so.
         private static PickResult Unpick(string path, Settings settings, string text)
         {
             PickResult result = new PickResult();
@@ -1055,7 +1089,8 @@ namespace DiscordStreamMute
                 if (device.Connected && device.Picked && !Audio.MatchesAny(settings.Devices, device.Name)) unpickedIds.Add(device.Id);
             }
 
-            bool locked = PassLock.Enter(2000);
+            bool locked = PassLock.Enter(UnpickWaitMs);
+            result.WatcherBusy = !locked;
             try
             {
                 SettingsFile.Save(path, settings);
@@ -1084,6 +1119,44 @@ namespace DiscordStreamMute
         private static bool HasWildcard(string text)
         {
             return text.IndexOf('*') >= 0 || text.IndexOf('?') >= 0;
+        }
+    }
+
+    // settings.txt has several writers: picks from a window and from a
+    // terminal, an install, and whichever process creates the file. Each holds
+    // this from reading the file to saving it, so none of them overwrites
+    // another's change.
+    //
+    // It is a second lock, not PassLock, because the two fail differently. A
+    // watcher that cannot get PassLock runs its pass anyway, since it must
+    // never stop muting. A writer that cannot get this one gives up, since it
+    // must never save over a change it has not read. Sharing one lock would
+    // also make every pick wait for a slow pass.
+    //
+    // Order: this lock first, PassLock inside it. A watcher pass holds only
+    // PassLock and only reads settings.txt, so no path takes them the other
+    // way round.
+    internal static class SettingsLock
+    {
+        // Longer than an unpick can hold it while it waits for the watcher.
+        private const int WaitMs = DevicePicker.UnpickWaitMs + 15000;
+
+        private static readonly Mutex mutex = new Mutex(false, "Local\\DiscordStreamMute.Settings");
+
+        public static void Enter()
+        {
+            try
+            {
+                if (!mutex.WaitOne(WaitMs)) throw new TimeoutException("Another Discord Stream Mute command is still changing " + SettingsFile.FileName + ". Try again.");
+            }
+            // The last holder died. Its save is a single rename, so the file
+            // is whole either way.
+            catch (AbandonedMutexException) { }
+        }
+
+        public static void Exit()
+        {
+            mutex.ReleaseMutex();
         }
     }
 
