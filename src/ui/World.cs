@@ -1,4 +1,5 @@
-// Nothing assigns these fields until the window and LiveWorld exist.
+// LiveWorld is the shipped exe's only writer of these fields and does not exist
+// yet. Remove this when it does.
 #pragma warning disable 649
 
 using System;
@@ -6,13 +7,12 @@ using System.Collections.Generic;
 
 namespace DiscordStreamMute
 {
-    // Compile-only contract between the window and the rest. Nothing calls it
-    // yet: the UI unit builds the window against it and the core unit's
-    // LiveWorld fills it.
+    // The boundary between the window and the rest of the program. The window
+    // reads Snapshots and sends Commands through IWorld and knows nothing else.
 
     // A device's clean name, lower-cased, so a row keeps its key when the
-    // device disconnects. A saved pattern gives the key of the device it matches.
-    internal struct DeviceKey
+    // device disconnects and comes back. A saved wildcard pattern is its own key.
+    internal struct DeviceKey : IEquatable<DeviceKey>
     {
         public readonly string Value;
 
@@ -23,12 +23,32 @@ namespace DiscordStreamMute
 
         public static DeviceKey FromName(string cleanFriendlyName)
         {
-            throw new NotImplementedException();
+            return new DeviceKey(Audio.CleanName(cleanFriendlyName ?? "").ToLowerInvariant());
         }
 
         public static DeviceKey FromPattern(string savedPattern)
         {
-            throw new NotImplementedException();
+            return FromName(savedPattern);
+        }
+
+        public bool Equals(DeviceKey other)
+        {
+            return string.Equals(Value, other.Value, StringComparison.Ordinal);
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is DeviceKey && Equals((DeviceKey)obj);
+        }
+
+        public override int GetHashCode()
+        {
+            return Value == null ? 0 : Value.GetHashCode();
+        }
+
+        public override string ToString()
+        {
+            return Value ?? "";
         }
     }
 
@@ -37,36 +57,104 @@ namespace DiscordStreamMute
     internal sealed class DeviceSnapshot
     {
         public DeviceKey Key;
+
+        // "Headphones" and "Arctis Nova Pro Wireless", from SplitName.
         public string Name;
         public string Adapter;
+
+        // What DevicePicker.SetPicked takes: the clean full name, or the saved pattern.
         public string PickName;
         public bool Picked;
         public bool Connected;
+
+        // Over the target apps' sessions on this device.
         public DiscordAudio Audio;
 
         // From DeviceInfo.VoiceChat.
         public bool VoiceOutput;
+
+        // Splits a clean friendly name at its last " (": "Headphones (Arctis
+        // Nova Pro Wireless)" gives "Headphones" and "Arctis Nova Pro Wireless".
+        // A saved pattern drops its wildcards first.
+        public static void SplitName(string fullName, out string name, out string adapter)
+        {
+            string text = (fullName ?? "").Replace("*", "").Replace("?", "").Trim();
+            int open = text.LastIndexOf(" (", StringComparison.Ordinal);
+            if (open > 0 && text.EndsWith(")", StringComparison.Ordinal))
+            {
+                name = text.Substring(0, open).Trim();
+                adapter = text.Substring(open + 2, text.Length - open - 3).Trim();
+                return;
+            }
+            name = text;
+            adapter = "";
+        }
+    }
+
+    internal enum CommandProblemKind
+    {
+        // The command threw. Message says why.
+        Failed,
+
+        // An unpick left the device picked: Patterns in settings.txt still cover it.
+        StillCovered,
+
+        // An unpick met a busy watcher, which may mute the device once more.
+        WatcherBusy
+    }
+
+    // Why the last command did not do what was asked. The presenter writes the
+    // sentence, so every string the window shows lives in one place.
+    internal sealed class CommandProblem
+    {
+        public CommandProblemKind Kind;
+
+        // The device the command was about, as its full clean name. Null for an app or setting.
+        public string Device;
+        public List<string> Patterns = new List<string>();
+        public string Message;
     }
 
     // Everything the window knows at one instant. Immutable once built.
     internal sealed class Snapshot
     {
         public WatcherStatus Watcher;
+
+        // Null when the scan worked.
         public string AudioProblem;
+
+        // Null when settings.txt was readable.
         public string SettingsProblem;
-        public string CommandProblem;
-        public List<DeviceSnapshot> Devices;
-        public List<string> Apps;
+
+        // Null unless the last command failed.
+        public CommandProblem CommandProblem;
+
+        // Windows' order, then saved patterns that match nothing.
+        public List<DeviceSnapshot> Devices = new List<DeviceSnapshot>();
+        public List<string> Apps = new List<string>();
         public bool StartsWithWindows;
+
+        // "1.2.0"
         public string Version;
 
-        // Commands the world had finished when this was read. A row's pending
-        // tick clears only on a snapshot that counts its command, so a stale
-        // snapshot never unticks it.
+        // Commands the world had finished when this was read. WorldPump stamps
+        // it. A row's pending tick clears only on a snapshot that counts its
+        // command, so a stale snapshot never unticks it.
         public int CommandsDone;
     }
 
-    internal enum CommandKind { Pick, Unpick, AddApp, RemoveApp, Pause, Resume, StartWatcher, ScanNow, StartWithWindows, OpenLog }
+    internal enum CommandKind
+    {
+        Pick, Unpick, AddApp, RemoveApp, Pause, Resume,
+
+        // Not running: start --watch.
+        StartWatcher,
+
+        // Not responding: kill the hung watcher by its exe path, then start it.
+        RestartWatcher,
+
+        ScanNow, StartWithWindows, OpenLog
+    }
 
     internal sealed class Command
     {
@@ -76,14 +164,44 @@ namespace DiscordStreamMute
         public string Text;
         public bool On;
 
-        public static Command Pick(DeviceKey key)
+        public static Command Of(CommandKind kind)
         {
-            throw new NotImplementedException();
+            Command c = new Command();
+            c.Kind = kind;
+            return c;
         }
 
-        public static Command Unpick(DeviceKey key)
+        public static Command Pick(string pickName)
         {
-            throw new NotImplementedException();
+            Command c = Of(CommandKind.Pick);
+            c.Text = pickName;
+            return c;
+        }
+
+        public static Command Unpick(string pickName)
+        {
+            Command c = Of(CommandKind.Unpick);
+            c.Text = pickName;
+            return c;
+        }
+
+        public static Command App(string name, bool add)
+        {
+            Command c = Of(add ? CommandKind.AddApp : CommandKind.RemoveApp);
+            c.Text = name;
+            return c;
+        }
+
+        public static Command StartWithWindows(bool on)
+        {
+            Command c = Of(CommandKind.StartWithWindows);
+            c.On = on;
+            return c;
+        }
+
+        public override string ToString()
+        {
+            return Kind + (Text == null ? "" : " " + Text) + (Kind == CommandKind.StartWithWindows ? " " + On : "");
         }
     }
 
