@@ -1,0 +1,513 @@
+# Proves the core on the built exe: the watcher, pause, the control messages, the tray, setup and the locks.
+#
+#   .\tests\core\prove.ps1                    Every scenario.
+#   .\tests\core\prove.ps1 -Only Watcher      One or more of: Watcher, Tray, Setup, Locks.
+#   .\tests\core\prove.ps1 -Keep              Leave the scratch folder in place afterwards.
+#
+# Nothing here touches Discord or the installed copy. Every copy runs from a fresh folder under %TEMP%, so it
+# has its own watcher, locks and settings.txt, and its settings name only DsmAudioProbe, a silent stand-in that
+# tools\AudioProbe.cs builds. Setup runs through DsmCoreTests.exe against sandbox folders, never the real
+# Startup folder or Start menu. The one setup case that would leave Discord's own devices in a settings.txt
+# installs a stand-in watcher that cannot mute. The installed copy's --status is compared before and after.
+#
+# The Tray scenario opens the watcher's real tray menu on screen for a few seconds at a time.
+param(
+    [ValidateSet('Watcher', 'Tray', 'Setup', 'Locks')]
+    [string[]]$Only = @('Watcher', 'Tray', 'Setup', 'Locks'),
+    [string]$Exe = (Join-Path $PSScriptRoot '..\..\DiscordStreamMute.exe'),
+    [switch]$Keep
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$exePath = (Resolve-Path -LiteralPath $Exe).Path
+$csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.prove.' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$bin = Join-Path $root 'bin'
+$legacyDescription = 'Keeps Discord muted on the Wave:XLR and Arctis playback devices'
+$script:failed = 0
+$script:probes = @()
+
+function Check([string]$name, [bool]$ok, [string]$evidence = '') {
+    if (-not $ok) { $script:failed++ }
+    Write-Host ("{0}  {1}{2}" -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $name, $(if ($evidence) { "`n        $evidence" } else { '' }))
+}
+
+function Run([string]$file, [string[]]$arguments) {
+    return ((& $file @arguments 2>&1 | Out-String).TrimEnd())
+}
+
+function First-Line([string]$text) {
+    return ($text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+}
+
+# Milliseconds until the condition held, or -1.
+function Wait-Until([scriptblock]$condition, [int]$timeoutMs = 5000, [int]$stepMs = 50) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.ElapsedMilliseconds -lt $timeoutMs) {
+        if (& $condition) { return [int]$clock.ElapsedMilliseconds }
+        Start-Sleep -Milliseconds $stepMs
+    }
+    return -1
+}
+
+function Log-Lines([string]$dir) {
+    $path = Join-Path $dir 'DiscordStreamMute.log'
+    if (Test-Path -LiteralPath $path) { return @([IO.File]::ReadAllLines($path)) }
+    return @()
+}
+
+function Log-Count([string]$dir, [string]$pattern) {
+    return @(Log-Lines $dir | Where-Object { $_ -match $pattern }).Count
+}
+
+function Log-Time([string]$line) {
+    return [DateTime]::ParseExact($line.Substring(0, 23), 'yyyy-MM-dd HH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture)
+}
+
+# 'muted', 'NOT muted' or $null, read from Windows by a copy's --list.
+function Probe-State([string]$copyDir, [string]$app = 'DsmAudioProbe') {
+    $line = (Run (Join-Path $copyDir 'DiscordStreamMute.exe') @('--list')) -split "`r?`n" | Where-Object { $_ -match "^\s+(\[x\] )?\s*$app\s" } | Select-Object -First 1
+    if (-not $line) { return $null }
+    if ($line -match 'NOT muted') { return 'NOT muted' }
+    return 'muted'
+}
+
+function New-Copy([string]$name, [string[]]$settings) {
+    $dir = Join-Path $root $name
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    Copy-Item -LiteralPath $exePath -Destination (Join-Path $dir 'DiscordStreamMute.exe')
+    Copy-Item -LiteralPath (Join-Path $bin 'DsmCoreTests.exe') -Destination $dir
+    if ($settings) { [IO.File]::WriteAllText((Join-Path $dir 'settings.txt'), (($settings -join "`n") + "`n")) }
+    return $dir
+}
+
+function Start-Probe([string]$name = 'DsmAudioProbe') {
+    $dir = Join-Path $root ('probe-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $file = Join-Path $dir "$name.exe"
+    Copy-Item -LiteralPath (Join-Path $bin 'DsmAudioProbe.exe') -Destination $file
+    $probe = Start-Process -FilePath $file -WindowStyle Hidden -PassThru
+    $script:probes += $probe
+    return $probe
+}
+
+function Start-Watcher([string]$dir, [string]$file = 'DiscordStreamMute.exe', [string]$argument = '--watch') {
+    return Start-Process -FilePath (Join-Path $dir $file) -ArgumentList $argument -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+}
+
+function Tests([string]$dir, [string[]]$arguments) {
+    return Run (Join-Path $dir 'DsmCoreTests.exe') $arguments
+}
+
+function Watcher-Pid([string]$dir) {
+    $status = Run (Join-Path $dir 'DiscordStreamMute.exe') @('--status')
+    if ((First-Line $status) -match 'pid (\d+)') { return [int]$Matches[1] }
+    return 0
+}
+
+function Gone([int]$processId) {
+    return $null -eq (Get-Process -Id $processId -ErrorAction SilentlyContinue)
+}
+
+function Installed-Status {
+    $installed = Join-Path $env:LOCALAPPDATA 'DiscordStreamMute\DiscordStreamMute.exe'
+    if (-not (Test-Path -LiteralPath $installed)) { return 'not installed' }
+    $running = @(Get-Process -Name DiscordStreamMute -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed } | ForEach-Object { $_.Id })
+    # Each device and the mute state of each session on it. Not whether a session is playing: that changes
+    # whenever someone talks.
+    $sessions = foreach ($line in ((Run $installed @('--status')) -split "`r?`n")) {
+        if ($line -match '^Recent log') { break }
+        if ($line -match '^\s+(\S+)\s+pid (\d+).*?(NOT muted|muted)') { "$($Matches[1]) $($Matches[2]) $($Matches[3])" }
+        elseif ($line -match '^\S' -and $line -notmatch '^(Watcher|Login entry|Settings):') { $line.Trim() }
+    }
+    return "installed watcher pid $($running -join ','); " + ($sessions -join ' / ')
+}
+
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class DsmMenu
+{
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+
+    // The popup menu a process has open: Windows gives every one the class #32768.
+    public static bool Find(uint pid, out RECT rect)
+    {
+        rect = new RECT();
+        IntPtr hwnd = IntPtr.Zero;
+        while ((hwnd = FindWindowEx(IntPtr.Zero, hwnd, "#32768", null)) != IntPtr.Zero)
+        {
+            uint owner;
+            GetWindowThreadProcessId(hwnd, out owner);
+            if (owner == pid && IsWindowVisible(hwnd)) return GetWindowRect(hwnd, out rect);
+        }
+        return false;
+    }
+}
+'@
+[DsmMenu]::SetProcessDPIAware() | Out-Null
+
+function Menu-Open([int]$processId) {
+    $rect = New-Object DsmMenu+RECT
+    return [DsmMenu]::Find([uint32]$processId, [ref]$rect)
+}
+
+function Menu-Shot([int]$processId, [string]$file) {
+    $rect = New-Object DsmMenu+RECT
+    if (-not [DsmMenu]::Find([uint32]$processId, [ref]$rect)) { return $false }
+    $bitmap = New-Object System.Drawing.Bitmap ($rect.Right - $rect.Left), ($rect.Bottom - $rect.Top)
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    $graphics.CopyFromScreen($rect.Left, $rect.Top, 0, 0, $bitmap.Size)
+    $graphics.Dispose()
+    $bitmap.Save($file, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bitmap.Dispose()
+    return $true
+}
+
+function Tray-Entry([string]$exe) {
+    $found = $null
+    Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
+        $entry = Get-ItemProperty $_.PSPath
+        if ($entry.ExecutablePath -eq $exe) { $found = "tooltip '$($entry.InitialTooltip)'" }
+    }
+    return $found
+}
+
+function Scenario-Watcher([string]$device) {
+    Write-Host "`n== Watcher: muting, pause, resume, status, stop =="
+    $dir = New-Copy 'watcher' @("device = $device", 'app = DsmAudioProbe')
+    $exe = Join-Path $dir 'DiscordStreamMute.exe'
+
+    $watcher = Start-Watcher $dir
+    $ms = Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe .*\[startup\]') -gt 0 } 3000
+    Check 'the startup pass mutes the probe' ($ms -ge 0 -and (Probe-State $dir) -eq 'muted') ((Log-Lines $dir | Select-Object -Last 1))
+    Check '--status says running, muting' ((First-Line (Run $exe @('--status'))) -match 'running, muting') (First-Line (Run $exe @('--status')))
+
+    $script:probes[-1].Kill()
+    $second = Start-Probe
+    $ms = Wait-Until { (Log-Count $dir "Muted DsmAudioProbe \(pid $($second.Id)\)") -gt 0 } 5000 20
+    $line = Log-Lines $dir | Where-Object { $_ -match "Muted DsmAudioProbe \(pid $($second.Id)\)" } | Select-Object -First 1
+    $sinceStart = if ($line) { [int]((Log-Time $line) - $second.StartTime).TotalMilliseconds } else { -1 }
+    Check 'a new probe session is muted within a second' ($ms -ge 0 -and $sinceStart -lt 1000) "$sinceStart ms from the probe process starting to: $line"
+
+    $again = Start-Watcher $dir
+    Check 'a second --watch exits at once and the first keeps running' ($again.WaitForExit(3000) -and -not $watcher.HasExited) "second exited: $($again.HasExited), first pid $($watcher.Id) alive: $(-not $watcher.HasExited)"
+
+    # A query must not start a scan. Windows sends no event when a session is unmuted from outside, so after
+    # --unmute the probe stays unmuted until the next pass. Queries in between must not bring that pass forward.
+    # The first unmute only finds the rhythm: once the safety scan has muted again, the next one is 5 s away.
+    Start-Sleep -Milliseconds 1600
+    $scans = Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]'
+    Run $exe @('--unmute') | Out-Null
+    Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]') -gt $scans } 7000 20 | Out-Null
+    Run $exe @('--unmute') | Out-Null
+    $muted = Log-Count $dir 'Muted DsmAudioProbe'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $answers = 0
+    while ($clock.ElapsedMilliseconds -lt 2500) { if ((Tests $dir @('send', 'query', '20')) -eq 'Muting') { $answers += 20 } }
+    $stateAfterQueries = Probe-State $dir
+    $mutedAfterQueries = Log-Count $dir 'Muted DsmAudioProbe'
+    $ms = Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe') -gt $muted } 7000 20
+    $line = Log-Lines $dir | Where-Object { $_ -match 'Muted DsmAudioProbe' } | Select-Object -Last 1
+    Check 'queries do not start a pass' ($stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') "$answers queries answered in 2.5 s, probe still $stateAfterQueries; then: $line"
+
+    $out = Run $exe @('--pause')
+    Check '--pause unmutes the probe' ((First-Line $out) -match '^Paused' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
+    Check '--status says paused' ((First-Line (Run $exe @('--status'))) -match 'running, paused') (First-Line (Run $exe @('--status')))
+    $ms = Wait-Until { (Log-Count $dir 'Tray icon shown \(paused\)') -gt 0 } 3000
+    Check 'the tray icon is added while paused' ($ms -ge 0 -and (Tray-Entry $exe)) ("log: " + (Log-Lines $dir | Where-Object { $_ -match 'Tray icon' } | Select-Object -Last 1) + "; Windows lists the icon: " + (Tray-Entry $exe))
+    Run $exe @('--pause') | Out-Null
+    Check '--pause twice is one pause' ((Log-Count $dir '  Paused\.') -eq 1) "'Paused.' lines in the log: $(Log-Count $dir '  Paused\.')"
+
+    Tests $dir @('tray', 'click') | Out-Null
+    $ms = Wait-Until { (Log-Count $dir 'Asked to open the window') -gt 0 } 4000
+    Check 'a click on the icon starts this copy with --window' ($ms -ge 0) (Log-Lines $dir | Where-Object { $_ -match 'Asked to open' } | Select-Object -Last 1)
+
+    $out = Run $exe @('--resume')
+    $state = Probe-State $dir
+    $ms = Wait-Until { (Log-Count $dir 'Tray icon removed') -gt 0 } 3000
+    Check '--resume mutes again and removes the icon' ((First-Line $out) -match '^Muting' -and $state -eq 'muted' -and $ms -ge 0) ((First-Line $out) + ' / ' + (Log-Lines $dir | Select-Object -Last 1))
+    Run $exe @('--resume') | Out-Null
+    Check '--resume twice is one resume' ((Log-Count $dir '  Resumed\.') -eq 1)
+
+    $out = Tests $dir @('app', 'remove', 'DsmAudioProbe')
+    Check 'removing the app unmutes it once' ($out -match 'Unpicked' -and $out -match 'unmuted DsmAudioProbe' -and (Probe-State $dir) -eq 'NOT muted') ($out -replace "`r?`n", ' / ')
+    $out = Tests $dir @('app', 'add', 'DsmAudioProbe.exe')
+    $ms = Wait-Until { (Probe-State $dir) -eq 'muted' } 3000
+    Check 'adding the app back mutes it again' ($out -match '^Picked' -and $ms -ge 0) "$out, muted after $ms ms"
+
+    Tests $dir @('suspend', "$($watcher.Id)") | Out-Null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $status = First-Line (Run $exe @('--status'))
+    Check 'a hung watcher reads as not responding' ($status -match 'not responding' -and (Tests $dir @('send', 'query')) -eq 'NotResponding') "$status (answered in $($clock.ElapsedMilliseconds) ms)"
+    $out = Tests $dir @('recover', 'WatcherHung')
+    $fresh = Watcher-Pid $dir
+    Check 'Try again on a hung watcher ends it and starts a new one' ($out -eq 'Muting' -and $fresh -ne 0 -and $fresh -ne $watcher.Id -and (Gone $watcher.Id)) "answer $out, old pid $($watcher.Id) gone: $(Gone $watcher.Id), new pid $fresh"
+
+    $out = Run $exe @('--stop')
+    $gone = Wait-Until { Gone $fresh } 4000
+    $status = First-Line (Run $exe @('--status'))
+    Check '--stop ends the watcher' ((First-Line $out) -match '^Stopped the watcher' -and $gone -ge 0 -and $status -match 'not running' -and (Log-Lines $dir)[-1] -match 'Watcher stopped') ((First-Line $out) + ' / ' + $status + ' / ' + (Log-Lines $dir)[-1])
+    Check 'with no watcher the answer is not running' ((Tests $dir @('send', 'query')) -eq 'NotRunning' -and (First-Line (Run $exe @('--stop'))) -match 'was not running') (First-Line (Run $exe @('--stop')))
+    Check '--pause without a watcher says so' ((First-Line (Run $exe @('--pause'))) -match 'not running')
+
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $out = Tests $dir @('recover', 'WatcherStopped')
+    Check 'Try again on a stopped watcher starts it, and the command still returns' ($out -eq 'Muting' -and (Watcher-Pid $dir) -ne 0) "answer $out after $($clock.ElapsedMilliseconds) ms"
+    Run $exe @('--stop') | Out-Null
+    return $dir
+}
+
+function Scenario-Tray([string]$device) {
+    Write-Host "`n== Tray: the failing mode and the menu, on a watcher whose passes are logged =="
+    $dir = New-Copy 'tray' @("device = $device", 'app = DsmAudioProbe')
+    $exe = Join-Path $dir 'DiscordStreamMute.exe'
+    $flag = Join-Path $dir 'fail-passes'
+
+    $watcher = Start-Watcher $dir 'DsmCoreTests.exe' 'watch'
+    Wait-Until { (Log-Count $dir 'Pass \[safety scan\]') -gt 0 } 9000 20 | Out-Null
+    $passes = Log-Count $dir 'Pass \['
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $answer = Tests $dir @('send', 'query', '2000')
+    Check 'no pass runs on a query' ((Log-Count $dir 'Pass \[') -eq $passes -and $answer -eq 'Muting') "2000 queries in $($clock.ElapsedMilliseconds) ms, passes before and after: $passes and $(Log-Count $dir 'Pass \[')"
+
+    New-Item -ItemType File -Path $flag | Out-Null
+    $ms = Wait-Until { (Log-Count $dir 'Tray icon shown \(not working\)') -gt 0 } 20000
+    Check 'three failed passes in a row turn it to not working, with the icon' ($ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Failing') ((Log-Lines $dir | Where-Object { $_ -match 'Not working|Tray icon shown' } | Select-Object -Last 2) -join ' / ')
+    Check '--status says not working' ((First-Line (Run $exe @('--status'))) -match 'not working') (First-Line (Run $exe @('--status')))
+
+    Tests $dir @('tray', 'menu', '300', '300') | Out-Null
+    $ms = Wait-Until { Menu-Open $watcher.Id } 3000
+    $shot = Join-Path $root 'menu-not-working.png'
+    Menu-Shot $watcher.Id $shot | Out-Null
+    $before = Log-Count $dir 'Pass \['
+    Start-Sleep -Seconds 11
+    $during = @(Log-Lines $dir | Where-Object { $_ -match 'Pass \[' } | Select-Object -Skip $before)
+    Check 'passes keep running while the menu is open' ($ms -ge 0 -and (Menu-Open $watcher.Id) -and $during.Count -ge 2) "$($during.Count) passes in 11 s with the menu open: $(($during | ForEach-Object { $_.Substring(11, 12) }) -join ', ')"
+    Check 'the watcher answers while the menu is open' ((Tests $dir @('send', 'query')) -eq 'Failing')
+
+    Remove-Item -LiteralPath $flag
+    $ms = Wait-Until { (Log-Count $dir 'Muting works again') -gt 0 } 8000
+    $closed = Wait-Until { -not (Menu-Open $watcher.Id) } 2000
+    $removed = Wait-Until { (Log-Count $dir 'Tray icon removed') -gt 0 } 2000
+    Check 'one good pass under the open menu ends not working, closes the menu and removes the icon' ($ms -ge 0 -and $closed -ge 0 -and $removed -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Muting') ((Log-Lines $dir | Select-Object -Last 2) -join ' / ')
+
+    New-Item -ItemType File -Path $flag | Out-Null
+    Wait-Until { (Tests $dir @('send', 'query')) -eq 'Failing' } 20000 200 | Out-Null
+    Remove-Item -LiteralPath $flag
+    $answer = Tests $dir @('recover', 'Audio')
+    Check 'Try again on failing audio scans at once' ($answer -eq 'Muting') "answer $answer; $((Log-Lines $dir | Where-Object { $_ -match 'Pass \[asked\]' } | Select-Object -Last 1))"
+
+    Tests $dir @('send', 'pause') | Out-Null
+    Tests $dir @('tray', 'menu', '300', '300') | Out-Null
+    Wait-Until { Menu-Open $watcher.Id } 3000 | Out-Null
+    Menu-Shot $watcher.Id (Join-Path $root 'menu-paused.png') | Out-Null
+    $answer = Tests $dir @('send', 'resume')
+    $state = Probe-State $dir
+    $closed = Wait-Until { -not (Menu-Open $watcher.Id) } 2000
+    Check 'a resume from elsewhere works under the open menu and closes it' ($answer -eq 'Muting' -and $state -eq 'muted' -and $closed -ge 0) "answer $answer, probe $state, menu closed after $closed ms"
+
+    Tests $dir @('send', 'pause') | Out-Null
+    Tests $dir @('tray', 'menu', '300', '300') | Out-Null
+    Wait-Until { Menu-Open $watcher.Id } 3000 | Out-Null
+    $resumed = Log-Count $dir '  Resumed\.'
+    # Down, Down, Enter: past the status line to "Resume muting".
+    Tests $dir @('key', '28', '28', '0D') | Out-Null
+    $ms = Wait-Until { (Log-Count $dir '  Resumed\.') -gt $resumed } 3000
+    Check 'Resume muting in the menu resumes' ($ms -ge 0 -and (Probe-State $dir) -eq 'muted')
+
+    Tests $dir @('send', 'pause') | Out-Null
+    Tests $dir @('tray', 'menu', '300', '300') | Out-Null
+    Wait-Until { Menu-Open $watcher.Id } 3000 | Out-Null
+    # Down four times, Enter: "Quit".
+    Tests $dir @('key', '28', '28', '28', '28', '0D') | Out-Null
+    $exited = $watcher.WaitForExit(4000)
+    Check 'Quit in the menu removes the icon and ends the watcher' ($exited -and (Log-Lines $dir)[-1] -match 'Watcher stopped' -and (Log-Lines $dir)[-2] -match 'Tray icon removed') ((Log-Lines $dir | Select-Object -Last 2) -join ' / ')
+
+    $watcher = Start-Watcher $dir
+    Wait-Until { (Tests $dir @('send', 'query')) -eq 'Muting' } 4000 | Out-Null
+    Tests $dir @('send', 'pause') | Out-Null
+    $paused = Probe-State $dir
+    $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null
+    $watcher = Start-Watcher $dir
+    $ms = Wait-Until { (Probe-State $dir) -eq 'muted' } 4000
+    Check 'a pause dies with the watcher: the next start is muting' ($paused -eq 'NOT muted' -and $ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Muting') "paused: probe $paused; killed; restarted: muted after $ms ms"
+    Run $exe @('--stop') | Out-Null
+}
+
+function Scenario-Setup([string]$device, [string]$observer) {
+    Write-Host "`n== Setup: install, upgrade, re-install and uninstall in sandbox folders =="
+    $tests = Join-Path $bin 'DsmCoreTests.exe'
+    $observerExe = Join-Path $observer 'DiscordStreamMute.exe'
+
+    $fresh = Join-Path $root 'install-fresh'
+    $out = Run $tests @('install', $fresh, $exePath)
+    $state = Run $tests @('state', $fresh)
+    Write-Host ($state -replace '(?m)^', '        ')
+    Check 'a fresh install picks nothing, adds both shortcuts and starts the watcher' ($out -match 'installed and running' -and $out -match 'No devices picked' -and $state -match 'Watcher:\s+Muting' -and $state -match 'Startup\\Discord Stream Mute\.\w+\.lnk\s+arguments "--watch"' -and $state -match 'Programs\\Discord Stream Mute\.\w+\.lnk\s+arguments ""' -and $state -match 'settings.txt: app = Discord' -and $state -notmatch 'settings.txt: device' -and $state -match 'Start with Windows: on') (First-Line $out)
+
+    $before = [int]([regex]::Match($state, 'pid (\d+)').Groups[1].Value)
+    Run $tests @('login', $fresh, 'off') | Out-Null
+    Run $tests @('install', $fresh, $exePath) | Out-Null
+    $state = Run $tests @('state', $fresh)
+    $after = [int]([regex]::Match($state, 'pid (\d+)').Groups[1].Value)
+    Check 're-installing restarts the watcher and keeps Start with Windows off' ($after -ne $before -and (Gone $before) -and $state -match 'Other copies: 1' -and $state -match 'Start with Windows: off' -and $state -notmatch 'Startup\\Discord Stream Mute') "watcher pid $before then $after; $(($state -split "`r?`n" | Where-Object { $_ -match 'Start with' }))"
+    $flagged = Run $tests @('login', $fresh, 'on'); $flagged += ' / ' + (Run $tests @('login', $fresh, 'flag-off')); $flagged += ' / ' + (Run $tests @('login', $fresh, 'on'))
+    Check 'the Start with Windows flag that Task Manager writes is read and cleared' ($flagged -eq 'Start with Windows: on / Start with Windows: off / Start with Windows: on') $flagged
+    $out = Run $tests @('uninstall', $fresh)
+    Check 'uninstall leaves nothing behind' (-not (Test-Path (Join-Path $fresh 'Installed')) -and @(Get-ChildItem (Join-Path $fresh 'Startup'), (Join-Path $fresh 'Programs')).Count -eq 0 -and (Gone $after)) (First-Line $out)
+
+    # Version 1.1 with no arguments means Discord on its three built-in devices. The copy installed here is the
+    # stand-in watcher, which answers and cannot mute, and the sandbox is removed by hand, never uninstalled.
+    $plain = Join-Path $root 'upgrade-plain'
+    New-Item -ItemType Directory -Path (Join-Path $plain 'Installed') | Out-Null
+    Copy-Item -LiteralPath $tests -Destination (Join-Path $plain 'Installed\DiscordStreamMute.exe')
+    Run $tests @('shortcut', $plain, '--watch', $legacyDescription) | Out-Null
+    $old = Start-Watcher (Join-Path $plain 'Installed') 'DiscordStreamMute.exe' '--watch legacy'
+    Start-Sleep -Milliseconds 500
+    $out = Run $tests @('install', $plain, $tests)
+    $state = Run $tests @('state', $plain)
+    Write-Host ($state -replace '(?m)^', '        ')
+    $devices = @($state -split "`r?`n" | Where-Object { $_ -match 'settings.txt: device' })
+    Check 'an upgrade from 1.1 keeps its three devices, ends its watcher by exe path and rewrites the login entry' ((Gone $old.Id) -and $devices.Count -eq 3 -and $state -match 'device = Headphones \(Arctis Nova Pro Wireless\)' -and $state -match 'settings.txt: app = Discord' -and $state -match 'Startup\\.*arguments "--watch", description "Keeps Discord muted on the playback devices you pick"' -and $state -match 'Programs\\Discord Stream Mute' -and $state -match 'Watcher:\s+Muting') "1.1 stand-in pid $($old.Id) gone: $(Gone $old.Id)"
+    Remove-Item -LiteralPath (Join-Path $plain 'Installed\settings.txt')
+    Get-Process | Where-Object { $_.Path -like "$plain\*" } | Stop-Process -Force
+
+    $custom = Join-Path $root 'upgrade-custom'
+    New-Item -ItemType Directory -Path (Join-Path $custom 'Installed') | Out-Null
+    Copy-Item -LiteralPath $tests -Destination (Join-Path $custom 'Installed\DiscordStreamMute.exe')
+    $numbered = $device -replace '\((?=[^()]*\)$)', '(2- '
+    Run $tests @('shortcut', $custom, "--watch --device '$numbered' --app DsmAudioProbe", $legacyDescription) | Out-Null
+    $old = Start-Watcher (Join-Path $custom 'Installed') 'DiscordStreamMute.exe' '--watch legacy'
+    Start-Sleep -Milliseconds 500
+    Run $observerExe @('--unmute') | Out-Null
+    $out = Run $tests @('install', $custom, $exePath)
+    $state = Run $tests @('state', $custom)
+    $ms = Wait-Until { (Probe-State $observer) -eq 'muted' } 3000
+    Check 'an upgrade from 1.1 with --device and --app in its login entry moves them into settings.txt' ((Gone $old.Id) -and $state -match [regex]::Escape("settings.txt: device = $device") -and $state -match 'settings.txt: app = DsmAudioProbe' -and $state -notmatch 'app = Discord' -and $ms -ge 0) "login entry had --device `"$numbered`"; probe muted by the installed copy after $ms ms"
+    $out = Run $tests @('uninstall', $custom)
+    Check 'uninstall unmutes the picks and removes the copy' ($out -match 'Unmuted DsmAudioProbe' -and (Probe-State $observer) -eq 'NOT muted' -and -not (Test-Path (Join-Path $custom 'Installed'))) ($out -replace "`r?`n", ' / ')
+
+    # A watcher keeps muting its last picks when settings.txt is deleted. Uninstall must not fall back on
+    # devices nobody picked: the watcher is asked to unmute what it muted.
+    $other = Start-Probe 'DsmOtherProbe'
+    Wait-Until { (Probe-State $observer 'DsmOtherProbe') } 3000 | Out-Null
+    $lost = Join-Path $root 'uninstall-lost-settings'
+    Run $tests @('install', $lost, $exePath, '--device', $device, '--app', 'DsmAudioProbe') | Out-Null
+    Wait-Until { (Probe-State $observer) -eq 'muted' } 3000 | Out-Null
+    Run $observerExe @('--once', '--app', 'DsmOtherProbe') | Out-Null
+    Remove-Item -LiteralPath (Join-Path $lost 'Installed\settings.txt')
+    Start-Sleep -Milliseconds 1500
+    $held = Probe-State $observer
+    $out = Run $tests @('uninstall', $lost)
+    Check 'uninstall with settings.txt deleted has the watcher unmute what it was muting, and nothing else' ($held -eq 'muted' -and $out -match 'the watcher unmuted what it had muted' -and (Probe-State $observer) -eq 'NOT muted' -and (Probe-State $observer 'DsmOtherProbe') -eq 'muted') ($out -replace "`r?`n", ' / ')
+
+    $dead = Join-Path $root 'uninstall-lost-settings-no-watcher'
+    Run $tests @('install', $dead, $exePath, '--device', $device, '--app', 'DsmAudioProbe') | Out-Null
+    Wait-Until { (Probe-State $observer) -eq 'muted' } 3000 | Out-Null
+    Run (Join-Path $dead 'Installed\DiscordStreamMute.exe') @('--stop') | Out-Null
+    Remove-Item -LiteralPath (Join-Path $dead 'Installed\settings.txt')
+    $out = Run $tests @('uninstall', $dead)
+    Check 'with no watcher either, uninstall says it could not unmute' ($out -match 'Could not unmute \(settings.txt is missing\)' -and (Probe-State $observer 'DsmOtherProbe') -eq 'muted') ($out -replace "`r?`n", ' / ')
+    Run $observerExe @('--unmute') | Out-Null
+    Run $observerExe @('--unmute', '--app', 'DsmOtherProbe') | Out-Null
+    $other.Kill()
+
+    foreach ($sandbox in $fresh, $plain, $custom, $lost, $dead) { Run $tests @('cleanup', $sandbox) | Out-Null }
+}
+
+function Scenario-Locks([string[]]$connected) {
+    Write-Host "`n== Locks: a stuck watcher delays one unmute and no other command =="
+    $dir = New-Copy 'locks' (@($connected | ForEach-Object { "device = $_" }) + 'device = Made Up Headset' + 'app = DsmAudioProbe')
+    $exe = Join-Path $dir 'DiscordStreamMute.exe'
+    $holder = Start-Process -FilePath (Join-Path $dir 'DsmCoreTests.exe') -ArgumentList 'hold-pass 40000' -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds 700
+
+    $commands = @($connected | ForEach-Object { "--remove-device `"$_`"" }) + '--add-device "Another Made Up Headset"' + '--remove-device "Made Up Headset"'
+    $jobs = @()
+    foreach ($command in $commands) {
+        $out = Join-Path $dir ("out-" + $jobs.Count + ".txt")
+        $process = Start-Process -FilePath $exe -ArgumentList $command -RedirectStandardOutput $out -PassThru
+        # Without a handle taken now, PowerShell cannot read the exit code later.
+        $null = $process.Handle
+        $jobs += [pscustomobject]@{ Name = $command; Out = $out; Process = $process }
+        Start-Sleep -Milliseconds 200
+    }
+    $rows = foreach ($job in $jobs) {
+        $job.Process.WaitForExit(60000) | Out-Null
+        [pscustomobject]@{ Command = $job.Name; Ms = [int]($job.Process.ExitTime - $job.Process.StartTime).TotalMilliseconds; Exit = $job.Process.ExitCode; Says = (([IO.File]::ReadAllText($job.Out)).Trim() -split "`r?`n" | Select-Object -First 2) -join ' / ' }
+    }
+    $rows | ForEach-Object { Write-Host ("        {0,6} ms  exit {1}  {2}  ->  {3}" -f $_.Ms, $_.Exit, $_.Command, $_.Says) }
+    $removes = @($rows | Select-Object -First $connected.Count)
+    $add = $rows[$connected.Count]
+    $unplugged = $rows[$connected.Count + 1]
+    Check 'every unpick of a connected device waits its own 15 s, not the ones before it' (@($removes | Where-Object { $_.Exit -eq 0 -and $_.Ms -gt 14000 -and $_.Ms -lt 18000 }).Count -eq $connected.Count) (($removes | ForEach-Object { "$($_.Ms) ms" }) -join ', ')
+    Check 'a pick behind them is saved at once' ($add.Exit -eq 0 -and $add.Ms -lt 3000 -and $add.Says -match '^Picked') "$($add.Ms) ms, exit $($add.Exit)"
+    Check 'an unpick with nothing to unmute does not wait or warn' ($unplugged.Exit -eq 0 -and $unplugged.Ms -lt 3000 -and $unplugged.Says -match 'nothing to unmute' -and ([IO.File]::ReadAllText($jobs[-1].Out)) -notmatch 'Warning') "$($unplugged.Ms) ms: $($unplugged.Says)"
+    $saved = ([IO.File]::ReadAllLines((Join-Path $dir 'settings.txt')) | Where-Object { $_ -match '^(device|app) =' }) -join ' / '
+    Check 'no change was lost' ($saved -eq 'device = Another Made Up Headset / app = DsmAudioProbe') $saved
+    if (-not $holder.HasExited) { $holder.Kill() }
+}
+
+New-Item -ItemType Directory -Path $bin | Out-Null
+try {
+    $resources = Get-ChildItem -LiteralPath (Join-Path $repo 'assets') -Filter 'tray-*.ico' | ForEach-Object { "/resource:$($_.FullName),$($_.Name)" }
+    $log = & $csc /nologo /noconfig /r:System.dll /target:exe /platform:x64 /optimize+ /main:DiscordStreamMute.CoreTestProgram "/out:$bin\DsmCoreTests.exe" $resources "/recurse:$repo\src\core\*.cs" "$repo\tests\core\CoreTestProgram.cs" 2>&1
+    if ($LASTEXITCODE -ne 0) { $log | Out-Host; throw 'DsmCoreTests.exe did not build' }
+    $log = & $csc /nologo /target:exe /platform:x64 "/out:$bin\DsmAudioProbe.exe" "$repo\tools\AudioProbe.cs" 2>&1
+    if ($LASTEXITCODE -ne 0) { $log | Out-Host; throw 'DsmAudioProbe.exe did not build' }
+
+    $installedBefore = Installed-Status
+    Write-Host "Scratch folder: $root"
+    Write-Host "Before: $installedBefore"
+
+    $probe = Start-Probe
+    $observer = New-Copy 'observer' @('app = DsmAudioProbe')
+    $listing = ''
+    Wait-Until { $script:listing = Run (Join-Path $observer 'DiscordStreamMute.exe') @('--list'); $script:listing -match 'DsmAudioProbe\s+pid' } 5000 200 | Out-Null
+    $device = $null
+    $connected = @()
+    foreach ($line in ($script:listing -split "`r?`n")) {
+        if ($line -match '^\[.\] (.+?)(\s{3}\(.*)?$') { $current = $Matches[1]; $connected += $current }
+        elseif ($line -match 'DsmAudioProbe\s+pid' -and -not $device) { $device = $current }
+    }
+    if (-not $device) { throw 'The probe has no audio session. Is there a default playback device?' }
+    Write-Host "The probe plays on: $device"
+    [IO.File]::WriteAllText((Join-Path $observer 'settings.txt'), "device = $device`napp = DsmAudioProbe`n")
+
+    if ($Only -contains 'Watcher') { Scenario-Watcher $device | Out-Null }
+    if ($Only -contains 'Tray') { Scenario-Tray $device }
+    if ($Only -contains 'Setup') { Scenario-Setup $device $observer }
+    if ($Only -contains 'Locks') { Scenario-Locks @($connected | Where-Object { $_ -ne $device } | Select-Object -First 3) }
+
+    Write-Host ''
+    $installedAfter = Installed-Status
+    Write-Host "After:  $installedAfter"
+    Check 'the installed copy and Discord are as they were' ($installedAfter -eq $installedBefore)
+}
+finally {
+    # By path, never by name: every other copy on this PC is called DiscordStreamMute.exe too.
+    Get-Process | Where-Object { $_.Path -like "$root\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
+        if ((Get-ItemProperty $_.PSPath).ExecutablePath -like "$root\*") { Remove-Item -LiteralPath $_.PSPath -Recurse -Force }
+    }
+    if (Test-Path 'HKCU:\Software\DiscordStreamMute.Tests') {
+        Get-ChildItem 'HKCU:\Software\DiscordStreamMute.Tests' | Where-Object { $_.PSChildName -like "$(Split-Path $root -Leaf).*" } | Remove-Item -Recurse -Force
+        if (@(Get-ChildItem 'HKCU:\Software\DiscordStreamMute.Tests').Count -eq 0) { Remove-Item 'HKCU:\Software\DiscordStreamMute.Tests' -Force }
+    }
+    if ($Keep) { Write-Host "Kept $root" }
+    else {
+        Start-Sleep -Milliseconds 500
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($script:failed -gt 0) { Write-Host "`n$($script:failed) check(s) FAILED"; exit 1 }
+Write-Host "`nOK"
