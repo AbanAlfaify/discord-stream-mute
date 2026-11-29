@@ -354,11 +354,11 @@ namespace DiscordStreamMute
 
         private static void PickDevice(StringBuilder o, string name, bool picked)
         {
-            if (string.IsNullOrEmpty(name))
+            name = Audio.CleanName(name ?? "");
+            if (name.Length == 0)
             {
                 throw new InvalidOperationException("--add-device and --remove-device need a device name or pattern. Use --list to see the names.");
             }
-            name = Audio.CleanName(name);
             PickResult result = DevicePicker.SetPicked(name, picked);
             string entries = string.Join(" | ", result.Entries.ToArray());
             string covering = string.Join(" | ", result.CoveredBy.ToArray());
