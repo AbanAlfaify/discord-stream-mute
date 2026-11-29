@@ -34,7 +34,11 @@ finally {
 }
 'Gate passed: src\core compiles against System.dll alone'
 
-& $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$output" "/recurse:$source\*.cs"
+# The manifest makes the window per-monitor DPI aware (PerMonitorV2), so Windows never stretches it.
+$assets = Join-Path $PSScriptRoot 'assets'
+$win32 = @("/win32icon:$assets\app.ico", "/win32manifest:$assets\app.manifest")
+
+& $csc /nologo /target:winexe /platform:x64 /optimize+ @win32 "/out:$output" "/recurse:$source\*.cs"
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed (csc exit code $LASTEXITCODE)"
 }
@@ -42,7 +46,7 @@ if ($LASTEXITCODE -ne 0) {
 
 if ($Test) {
     $tests = Join-Path $PSScriptRoot 'DiscordStreamMute.Tests.exe'
-    & $csc /nologo /target:exe /platform:x64 "/out:$tests" /main:DiscordStreamMute.Tests.TestProgram "/recurse:$source\*.cs" "/recurse:$PSScriptRoot\tests\*.cs"
+    & $csc /nologo /target:exe /platform:x64 @win32 "/out:$tests" /main:DiscordStreamMute.Tests.TestProgram "/recurse:$source\*.cs" "/recurse:$PSScriptRoot\tests\*.cs"
     if ($LASTEXITCODE -ne 0) {
         throw "Test build failed (csc exit code $LASTEXITCODE)"
     }
