@@ -3,6 +3,10 @@
 #   .\build.ps1            Build only.
 #   .\build.ps1 -Install   Build, then install it to run at every login and start it.
 #   .\build.ps1 -Release   Build, then publish the exe as a GitHub release. Commit and push first.
+#
+# The watcher is src\core plus src\Program.cs and must stay small, so src\core is
+# compiled alone first, against System.dll only. A WinForms or System.Drawing
+# reference in core fails that compile, and with it the build.
 param([switch]$Install, [switch]$Release)
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +18,19 @@ if (-not (Test-Path -LiteralPath $csc)) {
 
 $source = Join-Path $PSScriptRoot 'src'
 $output = Join-Path $PSScriptRoot 'DiscordStreamMute.exe'
+
+$gate = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.core.' + [Guid]::NewGuid().ToString('N') + '.dll')
+try {
+    $log = & $csc /nologo /noconfig /target:library /r:System.dll "/out:$gate" "/recurse:$source\core\*.cs" 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $log | Out-Host
+        throw 'Gate failed: src\core must compile alone against System.dll, with no WinForms or System.Drawing.'
+    }
+}
+finally {
+    Remove-Item -LiteralPath $gate -ErrorAction SilentlyContinue
+}
+'Gate passed: src\core compiles against System.dll alone'
 
 & $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$output" "/recurse:$source\*.cs"
 if ($LASTEXITCODE -ne 0) {
