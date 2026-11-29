@@ -4,3 +4,6 @@
 
 # Runtime logs
 *.log
+
+# Local signing configuration
+signing.json
