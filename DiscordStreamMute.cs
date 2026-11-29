@@ -38,7 +38,6 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 
 [assembly: AssemblyTitle("Discord Stream Mute")]
@@ -94,7 +93,7 @@ namespace DiscordStreamMute
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i].ToLowerInvariant();
-                if (arg == "--device" && i + 1 < args.Length) devices.Add(args[++i]);
+                if (arg == "--device" && i + 1 < args.Length) devices.Add(Audio.CleanName(args[++i]));
                 else if (arg == "--app" && i + 1 < args.Length) apps.Add(args[++i]);
                 else if ((arg == "--add-device" || arg == "--remove-device") && i + 1 < args.Length)
                 {
@@ -615,8 +614,9 @@ namespace DiscordStreamMute
     // Settings
     // =========================================================================
 
-    // What gets muted. Devices are wildcard patterns over playback device names
-    // (* is any run of characters, ? is one), apps are process names without .exe.
+    // What gets muted. Devices are playback device names without Windows' counter
+    // (see Audio.CleanName), where * stands for any run of characters and ? for
+    // one. Apps are process names without .exe.
     internal sealed class Settings
     {
         public List<string> Devices = new List<string>();
@@ -653,16 +653,14 @@ namespace DiscordStreamMute
         // settings in %LOCALAPPDATA%\DiscordStreamMute, a dev build in its own folder.
         public static readonly string DefaultPath = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), FileName);
 
-        // The "2- " in front of the Wave:XLR name is a Windows counter that can
-        // change, so the patterns skip over it. Every device is optional: one
-        // that is unplugged or switched off is skipped, and picked up again
-        // within a few seconds of coming back.
+        // Every device is optional: one that is unplugged or switched off is
+        // skipped, and picked up again within a few seconds of coming back.
         public static Settings Defaults()
         {
             Settings settings = new Settings();
-            settings.Devices.Add("*Elgato Wave:XLR (Elgato Virtual Audio)");
-            settings.Devices.Add("Headphones (*Elgato Wave:XLR)");
-            settings.Devices.Add("Headphones (*Arctis Nova Pro Wireless)");
+            settings.Devices.Add("Elgato Wave:XLR (Elgato Virtual Audio)");
+            settings.Devices.Add("Headphones (Elgato Wave:XLR)");
+            settings.Devices.Add("Headphones (Arctis Nova Pro Wireless)");
             settings.Apps.Add("Discord");
             return settings;
         }
@@ -729,7 +727,11 @@ namespace DiscordStreamMute
                 string key = equals > 0 ? line.Substring(0, equals).Trim().ToLowerInvariant() : "";
                 string value = equals > 0 ? line.Substring(equals + 1).Trim() : "";
                 List<string> target = null;
-                if (key == "device") target = settings.Devices;
+                if (key == "device")
+                {
+                    target = settings.Devices;
+                    value = Audio.CleanName(value);
+                }
                 else if (key == "app") target = settings.Apps;
 
                 if (target == null || value.Length == 0) settings.Ignored.Add(line);
@@ -758,8 +760,8 @@ namespace DiscordStreamMute
         {
             StringBuilder text = new StringBuilder();
             text.AppendLine("# Discord Stream Mute settings. The watcher applies edits to this file within a second.");
-            text.AppendLine("# device = <playback device name>  * is any run of characters, ? is one. Windows puts a");
-            text.AppendLine("#                                  counter such as \"2- \" in front of some names, so skip it with *.");
+            text.AppendLine("# device = <playback device name>  As --list shows it: without the counter, such as \"2- \", that");
+            text.AppendLine("#                                  Windows adds to some names. * is any run of characters, ? is one.");
             text.AppendLine("# app = <process name>             Without .exe.");
             text.AppendLine("# Other lines are ignored. Picking devices in the program rewrites this file, which drops added comments.");
             text.AppendLine();
@@ -912,17 +914,6 @@ namespace DiscordStreamMute
             return devices;
         }
 
-        // A device name such as "2- Elgato Wave:XLR (Elgato Virtual Audio)" or
-        // "Headphones (2- Elgato Wave:XLR)" becomes a pattern that skips Windows'
-        // counter. Text that already has wildcards is taken as a pattern as is.
-        // A name without a counter stays as it is.
-        public static string PatternFor(string nameOrPattern)
-        {
-            string text = nameOrPattern.Trim();
-            if (HasWildcard(text)) return text;
-            return Regex.Replace(text, @"(^|\()\d+- ", "$1*");
-        }
-
         // Picks or unpicks a device in settings.txt, which the running watcher
         // follows. Unpicking also unmutes the apps on that device once. The file
         // is saved first, then the apps are unmuted, with the watcher held
@@ -934,21 +925,20 @@ namespace DiscordStreamMute
                 string path = SettingsFile.DefaultPath;
                 Settings settings = SettingsFile.Load(path);
                 PickResult result = new PickResult();
-                string text = nameOrPattern.Trim();
+                string text = Audio.CleanName(nameOrPattern);
 
                 if (picked)
                 {
-                    string pattern = PatternFor(text);
                     result.Patterns = settings.Devices.FindAll(delegate(string saved)
                     {
-                        return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase) || (!HasWildcard(text) && Audio.MatchesAny(new string[] { saved }, text));
+                        return string.Equals(saved, text, StringComparison.OrdinalIgnoreCase) || (!HasWildcard(text) && Audio.MatchesAny(new string[] { saved }, text));
                     });
                     if (result.Patterns.Count > 0) return result;
 
-                    settings.Devices.Add(pattern);
+                    settings.Devices.Add(text);
                     SettingsFile.Save(path, settings);
                     result.Changed = true;
-                    result.Patterns.Add(pattern);
+                    result.Patterns.Add(text);
                     return result;
                 }
 
@@ -1323,11 +1313,37 @@ namespace DiscordStreamMute
                 try
                 {
                     // 31 = VT_LPWSTR
-                    return value.vt == 31 ? (Marshal.PtrToStringUni(value.pointer) ?? "") : "";
+                    return value.vt == 31 ? CleanName(Marshal.PtrToStringUni(value.pointer) ?? "") : "";
                 }
                 finally { PropVariantClear(ref value); }
             }
             finally { Release(store); }
+        }
+
+        // Windows numbers a device when it has seen another copy of it, as in
+        // "2- Elgato Wave:XLR (Elgato Virtual Audio)" and "Headphones (2- Elgato
+        // Wave:XLR)". The number comes and goes with driver reinstalls and USB
+        // ports, so a saved name that contains it stops matching. It is removed
+        // from every name on the way in (from Windows, settings.txt and the
+        // command line), and nothing else in the program ever sees it.
+        public static string CleanName(string name)
+        {
+            name = name.Trim();
+            StringBuilder clean = null;
+            int copied = 0;
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (i > 0 && name[i - 1] != '(') continue;
+                int end = i;
+                while (end < name.Length && name[end] >= '0' && name[end] <= '9') end++;
+                if (end == i || end + 1 >= name.Length || name[end] != '-' || name[end + 1] != ' ') continue;
+
+                if (clean == null) clean = new StringBuilder(name.Length);
+                clean.Append(name, copied, i - copied);
+                copied = end + 2;
+                i = copied - 1;
+            }
+            return clean == null ? name : clean.Append(name, copied, name.Length - copied).ToString();
         }
 
         // File name of the process without ".exe", for example "Discord".
