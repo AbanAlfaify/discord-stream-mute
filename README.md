@@ -29,14 +29,20 @@ This tool applies the mute automatically.
 
 ## Install
 
-```powershell
-.\build.ps1 -Install
-```
+Download `DiscordStreamMute.exe` from the
+[releases page](https://github.com/AbanAlfaify/tools/releases) and double-click
+it.
 
-This builds `DiscordStreamMute.exe`, copies it to
-`%LOCALAPPDATA%\DiscordStreamMute`, adds a `Discord Stream Mute` shortcut to the
-Startup folder, and starts the watcher. Nothing needs to be installed first:
-the C# compiler it uses ships with Windows.
+Windows SmartScreen shows "Windows protected your PC" because the exe is not
+signed. Click More info, then Run anyway.
+
+The exe copies itself to `%LOCALAPPDATA%\DiscordStreamMute`, adds a
+`Discord Stream Mute` shortcut to the Startup folder, starts the watcher, and
+shows which devices it mutes Discord on. The downloaded copy can be deleted
+afterwards.
+
+From source, run `.\build.ps1 -Install`. Nothing needs to be installed first,
+because the C# compiler it uses ships with Windows.
 
 ## Commands
 
@@ -45,8 +51,9 @@ with `| Out-Host`.
 
 | Command | What it does |
 |---|---|
-| `DiscordStreamMute.exe` | Run the watcher. This is what the login entry does. |
-| `--install` | Copy to `%LOCALAPPDATA%\DiscordStreamMute`, run at every login, start now. |
+| `DiscordStreamMute.exe` | Install (copy to `%LOCALAPPDATA%\DiscordStreamMute`, run at every login, start now). Same as double-clicking. |
+| `--watch` | Run the watcher. This is what the login entry does. |
+| `--install` | Same as no option. |
 | `--status` | Watcher, login entry, current mute state, recent log. |
 | `--list` | Every playback device and the apps on it. |
 | `--once` | Mute once and exit. |
@@ -65,6 +72,18 @@ Check on the installed copy:
 Edit `devicePatterns` and `appPatterns` at the top of `DiscordStreamMute.cs`,
 then run `.\build.ps1 -Install` again. `*` and `?` are wildcards. Use `--list`
 to see the exact device names Windows reports.
+
+On another PC, without rebuilding, run this. It saves the targets into the
+login entry. Both options repeat.
+
+```powershell
+.\DiscordStreamMute.exe --install --device "Headphones (*My Headset)" --app Discord
+```
+
+## Publishing a release
+
+Bump the version in `DiscordStreamMute.cs`, commit, push, then run
+`.\build.ps1 -Release`. It builds the exe and publishes it as a GitHub release.
 
 ## Watch out
 
