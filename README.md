@@ -83,7 +83,31 @@ login entry. Both options repeat.
 ## Publishing a release
 
 Bump the version in `DiscordStreamMute.cs`, commit, push, then run
-`.\build.ps1 -Release`. It builds the exe and publishes it as a GitHub release.
+`.\build.ps1 -Release`. It builds the exe, signs it if a certificate is
+configured, and publishes it as a GitHub release. Without a certificate it
+publishes the exe unsigned and says so.
+
+### Signing
+
+Once a code signing certificate is in `Cert:\CurrentUser\My`, give
+`build.ps1` its SHA-1 thumbprint. Either set it for the session:
+
+```powershell
+$env:DSM_SIGN_THUMBPRINT = '<thumbprint>'
+```
+
+or save it in `signing.json` next to `build.ps1`, which git ignores:
+
+```json
+{ "thumbprint": "<thumbprint>" }
+```
+
+From then on every build is signed with signtool from the Windows SDK, with a
+SHA-256 digest and an RFC 3161 timestamp from `http://time.certum.pl`. Set
+`DSM_TIMESTAMP_URL`, or `timestampUrl` in `signing.json`, to use another
+timestamp server. The build fails unless the signature is valid, comes from
+that certificate and is timestamped, so `-Release` cannot publish an unsigned
+or broken exe while a certificate is configured.
 
 ## Watch out
 
