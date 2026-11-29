@@ -427,6 +427,25 @@ namespace DiscordStreamMute
         private static void Install(StringBuilder o, List<string> devices, List<string> apps)
         {
             Directory.CreateDirectory(InstallDir);
+
+            // Settled before anything is stopped or replaced, so a settings.txt
+            // that cannot be used leaves the running watcher as it is.
+            Settings settings;
+            SettingsLock.Enter();
+            try
+            {
+                string problem;
+                settings = InstalledTargets(out problem);
+                if (settings == null)
+                {
+                    throw new InvalidOperationException(InstalledSettings + ": " + problem + ". Nothing was installed or stopped. Fix the file, or delete it to restore the defaults, then install again.");
+                }
+                if (devices.Count > 0) settings.Devices = devices;
+                if (apps.Count > 0) settings.Apps = apps;
+                if (devices.Count > 0 || apps.Count > 0 || !File.Exists(InstalledSettings)) SettingsFile.Save(InstalledSettings, settings);
+            }
+            finally { SettingsLock.Exit(); }
+
             StopOthers();
 
             if (!SamePath(SelfPath, InstalledExe))
@@ -435,20 +454,6 @@ namespace DiscordStreamMute
                 string source = Path.ChangeExtension(SelfPath, ".cs");
                 if (File.Exists(source)) File.Copy(source, InstalledSource, true);
             }
-
-            Settings settings;
-            SettingsLock.Enter();
-            try
-            {
-                settings = SettingsFile.Load(InstalledSettings);
-                if (devices.Count > 0 || apps.Count > 0)
-                {
-                    if (devices.Count > 0) settings.Devices = devices;
-                    if (apps.Count > 0) settings.Apps = apps;
-                    SettingsFile.Save(InstalledSettings, settings);
-                }
-            }
-            finally { SettingsLock.Exit(); }
 
             CreateShortcut(StartupLnk, InstalledExe, "--watch", InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
 
@@ -510,6 +515,49 @@ namespace DiscordStreamMute
             o.AppendLine("Stopped " + stopped + " watcher(s) and removed the login entry.");
             if (Directory.Exists(InstallDir)) o.AppendLine("Delete this folder to finish: " + InstallDir);
             o.AppendLine("Discord stays muted on those devices until Windows resets it. Use --unmute to undo that now.");
+        }
+
+        // What the installed copy mutes, or null and the problem when its
+        // settings.txt cannot be used. Version 1.1.0 had no settings.txt and
+        // kept custom targets in the login entry, as
+        // --watch --device "X" --app "Y", so an install without the file is
+        // read from there.
+        private static Settings InstalledTargets(out string problem)
+        {
+            Settings settings;
+            if (File.Exists(InstalledSettings)) return SettingsFile.TryRead(InstalledSettings, out settings, out problem) ? settings : null;
+
+            problem = null;
+            settings = SettingsFile.Defaults();
+            List<string> devices = new List<string>();
+            List<string> apps = new List<string>();
+            List<string> arguments = SplitArguments(ShortcutArguments(StartupLnk));
+            for (int i = 0; i + 1 < arguments.Count; i++)
+            {
+                if (arguments[i] == "--device") devices.Add(Audio.CleanName(arguments[++i]));
+                else if (arguments[i] == "--app") apps.Add(arguments[++i]);
+            }
+            if (devices.Count > 0) settings.Devices = devices;
+            if (apps.Count > 0) settings.Apps = apps;
+            return settings;
+        }
+
+        private static List<string> SplitArguments(string text)
+        {
+            List<string> parts = new List<string>();
+            StringBuilder part = new StringBuilder();
+            bool quoted = false;
+            foreach (char c in text + " ")
+            {
+                if (c == '"') quoted = !quoted;
+                else if (c != ' ' || quoted) part.Append(c);
+                else if (part.Length > 0)
+                {
+                    parts.Add(part.ToString());
+                    part.Length = 0;
+                }
+            }
+            return parts;
         }
 
         private static void ShowHelp(StringBuilder o)
@@ -585,6 +633,25 @@ namespace DiscordStreamMute
                 finally { Marshal.ReleaseComObject(link); }
             }
             finally { Marshal.ReleaseComObject(shell); }
+        }
+
+        // Empty when there is no shortcut or it cannot be read.
+        private static string ShortcutArguments(string linkPath)
+        {
+            if (!File.Exists(linkPath)) return "";
+            try
+            {
+                Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+                object shell = Activator.CreateInstance(shellType);
+                try
+                {
+                    object link = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
+                    try { return (string)link.GetType().InvokeMember("Arguments", BindingFlags.GetProperty, null, link, null) ?? ""; }
+                    finally { Marshal.ReleaseComObject(link); }
+                }
+                finally { Marshal.ReleaseComObject(shell); }
+            }
+            catch { return ""; }
         }
 
         // Writes to the pipe or file when output is redirected, to the parent
