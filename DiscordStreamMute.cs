@@ -9,8 +9,9 @@
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /optimize+ /out:DiscordStreamMute.exe DiscordStreamMute.cs
 //
 // Usage:
-//   DiscordStreamMute.exe               Run the watcher (this is what the login entry does).
-//   DiscordStreamMute.exe --install     Copy to %LOCALAPPDATA%\DiscordStreamMute, run at every login, start now.
+//   DiscordStreamMute.exe               Install (copy to %LOCALAPPDATA%\DiscordStreamMute, run at every login, start now). Same as double-clicking.
+//   DiscordStreamMute.exe --watch       Run the watcher (this is what the login entry does).
+//   DiscordStreamMute.exe --install     Same as no option.
 //   DiscordStreamMute.exe --status      Watcher, login entry, current mute state, recent log.
 //   DiscordStreamMute.exe --list        Every playback device and the apps on it.
 //   DiscordStreamMute.exe --once        Mute once and exit.
@@ -36,8 +37,8 @@ using System.Threading;
 [assembly: AssemblyTitle("Discord Stream Mute")]
 [assembly: AssemblyDescription("Keeps Discord muted on the Wave:XLR and Arctis playback devices")]
 [assembly: AssemblyProduct("Discord Stream Mute")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace DiscordStreamMute
 {
@@ -90,7 +91,7 @@ namespace DiscordStreamMute
         [MTAThread]
         private static int Main(string[] args)
         {
-            string mode = "watch";
+            string mode = "install";
             List<string> devices = new List<string>();
             List<string> apps = new List<string>();
             for (int i = 0; i < args.Length; i++)
@@ -336,7 +337,7 @@ namespace DiscordStreamMute
                 if (File.Exists(source)) File.Copy(source, InstalledSource, true);
             }
 
-            CreateShortcut(StartupLnk, InstalledExe, extraArgs, InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
+            CreateShortcut(StartupLnk, InstalledExe, ("--watch " + extraArgs).Trim(), InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
 
             // Start it through the shortcut, exactly the way Windows does at login.
             string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
@@ -350,10 +351,40 @@ namespace DiscordStreamMute
                 if (running.Count > 0) started = running[0];
             }
 
-            o.AppendLine("Installed:    " + InstalledExe);
-            o.AppendLine("Login entry:  " + StartupLnk);
-            if (started != null) o.AppendLine("Watcher:      running (pid " + started.Id + ")");
-            else o.AppendLine("Watcher:      did NOT start. Check --status.");
+            List<DeviceInfo> present = Audio.Devices(devicePatterns);
+            List<string> matched = new List<string>();
+            foreach (DeviceInfo d in present)
+            {
+                if (d.Target) matched.Add(d.Name);
+            }
+            List<string> missing = new List<string>();
+            foreach (string pattern in devicePatterns)
+            {
+                string single = pattern;
+                if (!present.Exists(delegate(DeviceInfo d) { return Audio.MatchesAny(new string[] { single }, d.Name); })) missing.Add(pattern);
+            }
+
+            o.AppendLine(started != null
+                ? "Discord Stream Mute is installed and running. It starts again at every login."
+                : "Discord Stream Mute is installed, but the watcher did NOT start. Run --status in a terminal to see why.");
+            o.AppendLine();
+            if (matched.Count > 0)
+            {
+                o.AppendLine("Mutes Discord on:");
+                foreach (string name in matched) o.AppendLine("    " + name);
+            }
+            else
+            {
+                o.AppendLine("None of its playback devices are connected right now. Run --list in a terminal to see this PC's device names.");
+            }
+            if (missing.Count > 0)
+            {
+                o.AppendLine();
+                o.AppendLine("Not connected right now, muted once they connect:");
+                foreach (string pattern in missing) o.AppendLine("    " + pattern);
+            }
+            o.AppendLine();
+            o.AppendLine("Installed to: " + InstallDir);
         }
 
         private static void Uninstall(StringBuilder o)
@@ -378,8 +409,9 @@ namespace DiscordStreamMute
         {
             o.AppendLine(Title);
             o.AppendLine();
-            o.AppendLine("  (no option)   Run the watcher.");
-            o.AppendLine("  --install     Copy to " + InstallDir + ", run at every login, start now.");
+            o.AppendLine("  (no option)   Install (copy to " + InstallDir + ", run at every login, start now).");
+            o.AppendLine("  --watch       Run the watcher. This is what the login entry does.");
+            o.AppendLine("  --install     Same as no option.");
             o.AppendLine("  --status      Watcher, login entry, current mute state, recent log.");
             o.AppendLine("  --list        Every playback device and the apps on it.");
             o.AppendLine("  --once        Mute once and exit.");
@@ -796,7 +828,7 @@ namespace DiscordStreamMute
             finally { CloseHandle(process); }
         }
 
-        private static bool MatchesAny(string[] patterns, string value)
+        public static bool MatchesAny(string[] patterns, string value)
         {
             foreach (string pattern in patterns)
             {
