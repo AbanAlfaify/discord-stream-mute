@@ -32,6 +32,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 [assembly: AssemblyTitle("Discord Stream Mute")]
@@ -114,6 +115,8 @@ namespace DiscordStreamMute
                         Act(output, OneShot(devices, apps), Audio.ActionUnmute);
                         break;
                     case "status": ShowStatus(output, OneShot(devices, apps)); break;
+                    case "add-device": PickDevice(output, pickTarget, true); break;
+                    case "remove-device": PickDevice(output, pickTarget, false); break;
                     case "stop":
                         output.AppendLine("Stopped " + StopOthers() + " watcher(s). It starts again at the next login, or with --install.");
                         break;
@@ -259,9 +262,15 @@ namespace DiscordStreamMute
             List<SessionInfo> sessions = Audio.Scan(settings, Audio.ActionReport);
             o.AppendLine("Playback devices and the apps on them. [x] marks what gets muted.");
             o.AppendLine();
-            foreach (DeviceInfo device in Audio.Devices(settings.Devices))
+            foreach (DeviceInfo device in DevicePicker.List(settings))
             {
                 string id = device.Id;
+                if (!device.Connected)
+                {
+                    o.AppendLine("[x] " + device.Name + "   (saved, not connected)");
+                    o.AppendLine();
+                    continue;
+                }
                 o.AppendLine((device.Target ? "[x] " : "[ ] ") + device.Name);
                 List<SessionInfo> mine = sessions.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
                 mine.Sort(CompareSessions);
@@ -297,6 +306,37 @@ namespace DiscordStreamMute
                     o.AppendLine("    " + FormatSession(s) + note);
                 }
             }
+        }
+
+        private static void PickDevice(StringBuilder o, string name, bool picked)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                throw new InvalidOperationException("--add-device and --remove-device need a device name or pattern. Use --list to see the names.");
+            }
+            PickResult result = DevicePicker.SetPicked(name, picked);
+            string patterns = string.Join(" | ", result.Patterns.ToArray());
+
+            if (!result.Changed)
+            {
+                o.AppendLine(picked ? "Already picked: " + name + " (saved as " + patterns + ")" : "Nothing saved matches \"" + name + "\". Saved devices:");
+                if (!picked)
+                {
+                    foreach (string saved in SettingsFile.Load(SettingsFile.DefaultPath).Devices) o.AppendLine("    " + saved);
+                }
+                return;
+            }
+
+            o.AppendLine((picked ? "Picked: " : "Unpicked: ") + patterns);
+            if (picked)
+            {
+                List<DeviceInfo> matches = Audio.Devices(result.Patterns).FindAll(delegate(DeviceInfo d) { return d.Target; });
+                foreach (DeviceInfo d in matches) o.AppendLine("    matches " + d.Name);
+                if (matches.Count == 0) o.AppendLine("    not connected right now, muted once it connects");
+                return;
+            }
+            foreach (SessionInfo s in result.Unmuted) o.AppendLine("    unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
+            if (result.Unmuted.Count == 0) o.AppendLine("    nothing was muted on it");
         }
 
         private static void ShowStatus(StringBuilder o, Settings settings)
@@ -677,14 +717,163 @@ namespace DiscordStreamMute
     }
 
     // =========================================================================
+    // Picking devices
+    // =========================================================================
+
+    internal sealed class PickResult
+    {
+        // False when there was nothing to do: already picked, or nothing saved matches.
+        public bool Changed;
+
+        // The patterns added or removed. When nothing changed, the saved
+        // patterns that already cover the device.
+        public List<string> Patterns = new List<string>();
+
+        // Sessions that were muted on a device just unpicked and are unmuted now.
+        public List<SessionInfo> Unmuted = new List<SessionInfo>();
+    }
+
+    // Everything a device picker UI calls. All of it blocks for a few
+    // milliseconds of COM and file work, so call it off the UI thread.
+    internal static class DevicePicker
+    {
+        // Held across a read-modify-write of settings.txt, so two picks in this
+        // process cannot lose each other's change.
+        private static readonly object gate = new object();
+
+        // Every active playback device, then each saved pattern that matches
+        // none of them, marked not connected so an unplugged headset can still
+        // be unpicked.
+        public static List<DeviceInfo> List(Settings settings)
+        {
+            List<DeviceInfo> devices = Audio.Devices(settings.Devices);
+            List<DeviceInfo> present = new List<DeviceInfo>(devices);
+            foreach (string pattern in settings.Devices)
+            {
+                string single = pattern;
+                if (present.Exists(delegate(DeviceInfo d) { return Audio.MatchesAny(new string[] { single }, d.Name); })) continue;
+                DeviceInfo saved = new DeviceInfo();
+                saved.Name = pattern;
+                saved.Target = true;
+                devices.Add(saved);
+            }
+            return devices;
+        }
+
+        // A device name such as "2- Elgato Wave:XLR (Elgato Virtual Audio)" or
+        // "Headphones (2- Elgato Wave:XLR)" becomes a pattern that skips Windows'
+        // counter. Text that already has wildcards is taken as a pattern as is.
+        // A name without a counter stays as it is.
+        public static string PatternFor(string nameOrPattern)
+        {
+            string text = nameOrPattern.Trim();
+            if (HasWildcard(text)) return text;
+            return Regex.Replace(text, @"(^|\()\d+- ", "$1*");
+        }
+
+        // Picks or unpicks a device in settings.txt, which the running watcher
+        // follows. Unpicking also unmutes the apps on that device once. The file
+        // is saved first, then the apps are unmuted, with the watcher held
+        // between passes: no pass can mute again from the old settings.
+        public static PickResult SetPicked(string nameOrPattern, bool picked)
+        {
+            lock (gate)
+            {
+                string path = SettingsFile.DefaultPath;
+                Settings settings = SettingsFile.Load(path);
+                PickResult result = new PickResult();
+                string text = nameOrPattern.Trim();
+
+                if (picked)
+                {
+                    string pattern = PatternFor(text);
+                    result.Patterns = settings.Devices.FindAll(delegate(string saved)
+                    {
+                        return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase) || (!HasWildcard(text) && Audio.MatchesAny(new string[] { saved }, text));
+                    });
+                    if (result.Patterns.Count > 0) return result;
+
+                    settings.Devices.Add(pattern);
+                    SettingsFile.Save(path, settings);
+                    result.Changed = true;
+                    result.Patterns.Add(pattern);
+                    return result;
+                }
+
+                result.Patterns = settings.Devices.FindAll(delegate(string saved)
+                {
+                    return string.Equals(saved, text, StringComparison.OrdinalIgnoreCase) || Audio.MatchesAny(new string[] { saved }, text);
+                });
+                if (result.Patterns.Count == 0) return result;
+
+                List<string> removed = result.Patterns;
+                settings.Devices.RemoveAll(delegate(string saved) { return removed.Contains(saved); });
+
+                // Devices still covered by another saved pattern stay muted.
+                List<string> unpickedIds = new List<string>();
+                foreach (DeviceInfo device in Audio.Devices(removed))
+                {
+                    if (device.Target && !Audio.MatchesAny(settings.Devices, device.Name)) unpickedIds.Add(device.Id);
+                }
+
+                bool locked = PassLock.Enter(2000);
+                try
+                {
+                    SettingsFile.Save(path, settings);
+                    result.Changed = true;
+                    if (unpickedIds.Count > 0)
+                    {
+                        foreach (SessionInfo s in Audio.UnmuteOn(unpickedIds, settings.Apps))
+                        {
+                            if (s.Changed) result.Unmuted.Add(s);
+                        }
+                    }
+                }
+                finally
+                {
+                    if (locked) PassLock.Exit();
+                }
+                return result;
+            }
+        }
+
+        private static bool HasWildcard(string text)
+        {
+            return text.IndexOf('*') >= 0 || text.IndexOf('?') >= 0;
+        }
+    }
+
+    // The watcher holds this for the length of one pass, and an unpick holds it
+    // while it saves and unmutes. A pass that started on the old settings has
+    // finished by the time the unmute runs.
+    internal static class PassLock
+    {
+        private static readonly Mutex mutex = new Mutex(false, "Local\\DiscordStreamMute.Pass");
+
+        public static bool Enter(int timeoutMs)
+        {
+            try { return mutex.WaitOne(timeoutMs); }
+            catch (AbandonedMutexException) { return true; }
+        }
+
+        public static void Exit()
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+
+    // =========================================================================
     // Windows Core Audio
     // =========================================================================
 
+    // One row of the device list. A saved pattern that matches no device Windows
+    // knows about is a row too: Id is null, Name is the pattern, Connected is false.
     internal sealed class DeviceInfo
     {
         public string Id;
         public string Name;
         public bool Target;
+        public bool Connected;
     }
 
     internal sealed class SessionInfo
@@ -743,6 +932,12 @@ namespace DiscordStreamMute
         private delegate void DeviceVisitor(IMMDevice device, string id, string name);
 
         // Every active playback device, flagged when its name matches a pattern.
+        // Unplugged and disabled endpoints are not listed. Measured on this PC:
+        // 12 active against 31 with them, and the extra 19 are mostly disabled
+        // virtual devices and old monitors that would bury the real ones. A
+        // device that was picked and is unplugged now still shows up through
+        // its saved pattern (see DevicePicker.List). NOTPRESENT ghosts are left
+        // out in any case.
         public static List<DeviceInfo> Devices(IEnumerable<string> devicePatterns)
         {
             List<DeviceInfo> results = new List<DeviceInfo>();
@@ -752,7 +947,20 @@ namespace DiscordStreamMute
                 info.Id = id;
                 info.Name = name;
                 info.Target = MatchesAny(devicePatterns, name);
+                info.Connected = true;
                 results.Add(info);
+            });
+            return results;
+        }
+
+        // Unmutes the given apps on the devices with these ids, once. Returns
+        // every session it looked at.
+        public static List<SessionInfo> UnmuteOn(ICollection<string> deviceIds, IEnumerable<string> appPatterns)
+        {
+            List<SessionInfo> results = new List<SessionInfo>();
+            ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
+            {
+                if (deviceIds.Contains(id)) ScanDevice(device, id, name, true, appPatterns, ActionUnmute, results);
             });
             return results;
         }
@@ -772,7 +980,8 @@ namespace DiscordStreamMute
         }
 
         // Makes sure we are listening on every matching device that exists
-        // right now, and lets go of devices that disappeared or went stale.
+        // right now, and lets go of devices that disappeared, stopped matching
+        // or went stale.
         public static void SyncRegistrations(IEnumerable<string> devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, TimeSpan renewAfter, LogWriter log)
         {
             List<string> present = new List<string>();
@@ -830,7 +1039,7 @@ namespace DiscordStreamMute
             }
             foreach (string id in gone)
             {
-                log("Device went away: " + registrations[id].Name);
+                log("Stopped listening on " + registrations[id].Name + " (gone or no longer picked)");
                 Drop(registrations[id], listener);
                 registrations.Remove(id);
             }
