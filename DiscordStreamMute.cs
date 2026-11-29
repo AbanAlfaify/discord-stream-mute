@@ -1,9 +1,9 @@
 // Discord Stream Mute
 //
-// Keeps Discord muted on the Wave:XLR and Arctis playback devices, so friends do not
-// hear themselves and your mic while you screen share with Wave Link running.
-// Windows tells this program the moment an app opens audio on those devices, so
-// it sits idle in between. A slow safety scan catches anything that was missed.
+// Keeps Discord muted on the playback devices you pick (the Wave:XLR and Arctis
+// until you pick others), so friends do not hear themselves and your mic while you
+// screen share with Wave Link running. Windows tells this program the moment an
+// app opens audio on those devices, so it sits idle in between. A slow safety scan catches anything that was missed.
 //
 // Build (the compiler ships with Windows, nothing to install):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /optimize+ /out:DiscordStreamMute.exe DiscordStreamMute.cs
@@ -13,14 +13,20 @@
 //   DiscordStreamMute.exe --watch       Run the watcher (this is what the login entry does).
 //   DiscordStreamMute.exe --install     Same as no option.
 //   DiscordStreamMute.exe --status      Watcher, login entry, current mute state, recent log.
-//   DiscordStreamMute.exe --list        Every playback device and the apps on it.
+//   DiscordStreamMute.exe --list        Every playback device and the apps on it, plus saved devices that are not connected.
+//   DiscordStreamMute.exe --add-device "<name or pattern>"      Pick a device to mute on.
+//   DiscordStreamMute.exe --remove-device "<name or pattern>"   Unpick it and unmute the apps on it once.
 //   DiscordStreamMute.exe --once        Mute once and exit.
 //   DiscordStreamMute.exe --stop        Stop the watcher until the next login.
 //   DiscordStreamMute.exe --unmute      Unmute Discord on the target devices (use --stop first).
 //   DiscordStreamMute.exe --uninstall   Stop the watcher and remove the login entry.
 //
-//   Add --device "<pattern>" or --app <name> (both repeatable) to override the
-//   defaults below. With --install they are saved into the login entry.
+// What gets muted lives in settings.txt next to the exe (for the installed copy,
+// %LOCALAPPDATA%\DiscordStreamMute\settings.txt). It is created from the built-in
+// defaults when missing. The watcher applies edits to it within a second.
+// --add-device and --remove-device edit it. Add --device "<pattern>" or --app <name>
+// (both repeatable) to --install to save them there, or to --list, --once, --unmute
+// and --status to use them for that run only.
 //
 // This program has no window. In a terminal, end the commands that print
 // something with "| Out-Host" (PowerShell) or "| more" (cmd).
@@ -493,13 +499,17 @@ namespace DiscordStreamMute
             o.AppendLine("  --watch       Run the watcher. This is what the login entry does.");
             o.AppendLine("  --install     Same as no option.");
             o.AppendLine("  --status      Watcher, login entry, current mute state, recent log.");
-            o.AppendLine("  --list        Every playback device and the apps on it.");
+            o.AppendLine("  --list        Every playback device and the apps on it, plus saved devices that are not connected.");
+            o.AppendLine("  --add-device \"<name or pattern>\"      Pick a device to mute on.");
+            o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it and unmute the apps on it once.");
             o.AppendLine("  --once        Mute once and exit.");
             o.AppendLine("  --stop        Stop the watcher until the next login.");
             o.AppendLine("  --unmute      Unmute on the target devices (use --stop first).");
             o.AppendLine("  --uninstall   Stop the watcher and remove the login entry.");
             o.AppendLine();
-            o.AppendLine("  --device \"<pattern>\" and --app <name> override the built-in targets.");
+            o.AppendLine("  What gets muted is saved in " + SettingsFile.DefaultPath + ".");
+            o.AppendLine("  --device \"<pattern>\" and --app <name> go with --install to save them there,");
+            o.AppendLine("  or with --list, --once, --unmute and --status to use them for that run only.");
         }
 
         // ---- Plumbing -------------------------------------------------------

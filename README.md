@@ -15,12 +15,15 @@ This tool applies the mute automatically.
 ## What it does
 
 - Starts hidden at login. No window, about 8 MB of RAM.
-- Mutes the `Discord` process on these playback devices:
+- Mutes the `Discord` process on the playback devices you pick. Until you pick
+  others, that is:
   - `*Elgato Wave:XLR (Elgato Virtual Audio)`
   - `Headphones (*Elgato Wave:XLR)`
   - `Headphones (*Arctis Nova Pro Wireless)`
 - Every device is optional. One that is unplugged or switched off is skipped,
   and picked up again within about 5 seconds of coming back.
+- Follows edits to its settings while it runs. Picking or unpicking a device
+  takes effect within a second, with no restart.
 - Windows notifies it the moment an app opens audio on one of those devices, so
   it reacts within milliseconds and sits idle in between. A safety scan every
   5 seconds catches anything that was not announced.
@@ -55,7 +58,9 @@ with `| Out-Host`.
 | `--watch` | Run the watcher. This is what the login entry does. |
 | `--install` | Same as no option. |
 | `--status` | Watcher, login entry, current mute state, recent log. |
-| `--list` | Every playback device and the apps on it. |
+| `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
+| `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list` and it is saved as a pattern that skips Windows' counter. |
+| `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. |
 | `--unmute` | Unmute Discord on the target devices. Use `--stop` first. |
@@ -67,18 +72,55 @@ Check on the installed copy:
 & "$env:LOCALAPPDATA\DiscordStreamMute\DiscordStreamMute.exe" --status | Out-Host
 ```
 
-## Changing the devices or apps
+## Choosing the devices and apps
 
-Edit `devicePatterns` and `appPatterns` at the top of `DiscordStreamMute.cs`,
-then run `.\build.ps1 -Install` again. `*` and `?` are wildcards. Use `--list`
-to see the exact device names Windows reports.
+What gets muted is saved in `settings.txt` next to the exe, which is
+`%LOCALAPPDATA%\DiscordStreamMute\settings.txt` for the installed copy. The
+first run writes it from the built-in defaults, so nothing changes until you
+edit it. The running watcher applies a change within a second.
 
-On another PC, without rebuilding, run this. It saves the targets into the
-login entry. Both options repeat.
+```
+# Lines starting with # are comments.
+device = Headphones (*Arctis Nova Pro Wireless)
+device = *Elgato Wave:XLR (Elgato Virtual Audio)
+app = Discord
+```
+
+- `device` is a playback device name. `*` is any run of characters and `?` is
+  one. Windows puts a counter such as `2- ` in front of some names and
+  changes it, so a pattern skips it with `*`.
+- `app` is a process name without `.exe`.
+- A line that is not `device = ...` or `app = ...` is ignored, and the watcher
+  logs it. A file that is empty, locked, half-written or deleted is not
+  applied: the watcher keeps the last good settings and logs why.
+- The program rewrites the whole file when you pick or unpick a device, so
+  comments you add by hand are lost then.
+
+To pick without editing the file, use the commands. `--add-device` turns a
+name into a pattern by replacing the counter with `*`, and does nothing for a
+device that is already picked.
+
+```powershell
+.\DiscordStreamMute.exe --list | Out-Host
+.\DiscordStreamMute.exe --add-device "Headphones (2- Elgato Wave:XLR)" | Out-Host
+.\DiscordStreamMute.exe --remove-device "Headphones (*Elgato Wave:XLR)" | Out-Host
+```
+
+Unpicking a device unmutes Discord on it once. The watcher only ever mutes, so
+a device you removed is not left muted. `--list` shows every active playback
+device. A saved device that is unplugged shows as `(saved, not connected)` so
+it can still be removed. Endpoints Windows lists as unplugged or disabled are
+not shown until they are active again.
+
+On another PC, without editing the file, this saves the targets at install.
+Both options repeat. Installing again keeps the picks unless you pass them.
 
 ```powershell
 .\DiscordStreamMute.exe --install --device "Headphones (*My Headset)" --app Discord
 ```
+
+`--list`, `--once`, `--unmute` and `--status` also take `--device` and `--app`,
+and then use them for that run only.
 
 ## Publishing a release
 
