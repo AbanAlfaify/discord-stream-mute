@@ -501,20 +501,46 @@ namespace DiscordStreamMute
 
         private static void Uninstall(StringBuilder o)
         {
-            int stopped = StopOthers();
-            if (File.Exists(StartupLnk)) File.Delete(StartupLnk);
-            foreach (string file in new string[] { InstalledLog, InstalledSettings, InstalledSource, InstalledExe })
+            List<string> notes = new List<string>();
+            int stopped;
+            SettingsLock.Enter();
+            try
             {
-                if (File.Exists(file) && !SamePath(file, SelfPath))
+                // Read first: once the files are gone, nothing knows which
+                // devices were picked, and Discord would stay muted on them.
+                string problem = null;
+                bool installed = File.Exists(StartupLnk) || File.Exists(InstalledSettings);
+                Settings settings = installed ? InstalledTargets(out problem) : null;
+
+                stopped = StopOthers();
+                try
                 {
-                    try { File.Delete(file); } catch { }
+                    if (settings != null)
+                    {
+                        foreach (SessionInfo s in Audio.Scan(settings, Audio.ActionUnmute))
+                        {
+                            if (s.Changed) notes.Add("Unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
+                        }
+                    }
+                }
+                catch (Exception ex) { problem = ex.Message; }
+                if (problem != null) notes.Add("Could not unmute (" + problem + "). Anything the watcher muted stays muted until that app restarts.");
+
+                if (File.Exists(StartupLnk)) File.Delete(StartupLnk);
+                foreach (string file in new string[] { InstalledLog, InstalledSettings, InstalledSettings + ".tmp", InstalledSource, InstalledExe })
+                {
+                    if (File.Exists(file) && !SamePath(file, SelfPath))
+                    {
+                        try { File.Delete(file); } catch { }
+                    }
                 }
             }
+            finally { SettingsLock.Exit(); }
             if (Directory.Exists(InstallDir) && Directory.GetFileSystemEntries(InstallDir).Length == 0) Directory.Delete(InstallDir);
 
             o.AppendLine("Stopped " + stopped + " watcher(s) and removed the login entry.");
+            foreach (string note in notes) o.AppendLine(note);
             if (Directory.Exists(InstallDir)) o.AppendLine("Delete this folder to finish: " + InstallDir);
-            o.AppendLine("Discord stays muted on those devices until Windows resets it. Use --unmute to undo that now.");
         }
 
         // What the installed copy mutes, or null and the problem when its
