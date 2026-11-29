@@ -374,7 +374,7 @@ namespace DiscordStreamMute
                 return;
             }
             foreach (SessionInfo s in result.Unmuted) o.AppendLine("    unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
-            if (result.Unmuted.Count == 0) o.AppendLine("    nothing was muted on it");
+            if (result.Unmuted.Count == 0) o.AppendLine("    nothing to unmute");
         }
 
         private static void ShowStatus(StringBuilder o, Settings settings)
@@ -768,9 +768,14 @@ namespace DiscordStreamMute
 
             string temp = path + ".tmp";
             File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(temp, path, null);
-            else File.Move(temp, path);
+            // File.Replace leaves a moment where the file does not exist. This
+            // swaps it in one step, so the watcher never sees a gap.
+            if (!MoveFileEx(temp, path, 1)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         }
+
+        // 1 = MOVEFILE_REPLACE_EXISTING
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string from, string to, uint flags);
     }
 
     // The settings the watcher is running on. Refresh follows edits to the file
@@ -949,7 +954,9 @@ namespace DiscordStreamMute
 
                 result.Patterns = settings.Devices.FindAll(delegate(string saved)
                 {
-                    return string.Equals(saved, text, StringComparison.OrdinalIgnoreCase) || Audio.MatchesAny(new string[] { saved }, text);
+                    // A pattern removes only itself. A plain name removes every saved
+                    // pattern that matches it.
+                    return string.Equals(saved, text, StringComparison.OrdinalIgnoreCase) || (!HasWildcard(text) && Audio.MatchesAny(new string[] { saved }, text));
                 });
                 if (result.Patterns.Count == 0) return result;
 
