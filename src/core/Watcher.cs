@@ -1,15 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace DiscordStreamMute
 {
-    internal static partial class Program
+    // The always-running part: one loop on one thread that mutes, waits, and
+    // answers the control window. That thread alone reads and writes the mode,
+    // so pause and health need no lock.
+    internal static class Watcher
     {
-        // ---- Tuning ---------------------------------------------------------
-
         // Fallback check in case Windows did not send a notification.
         private const int SafetyScanSeconds = 5;
 
@@ -21,26 +21,58 @@ namespace DiscordStreamMute
         // was not listed yet on the first look.
         private static readonly int[] FollowUpDelaysMs = { 250, 1000 };
 
-        // ---------------------------------------------------------------------
+        // About ten seconds of failed passes. One or two happen when a device
+        // is unplugged in the middle of a scan.
+        private const int FailingAfterPasses = 3;
+
+        // Longer than this and the process asking for a pause gives up on the answer.
+        private const int PauseLockWaitMs = 500;
+
+        // Set by the test build only: called at the start of every pass with
+        // the reason for it, and may throw to make the pass fail.
+        internal static Action<string> PassHook = null;
 
         // Kept in fields so the garbage collector cannot take them while the
-        // watcher loop runs. A local that is never read again is collected, and
-        // a collected mutex lets a second watcher start.
+        // loop runs. A collected mutex lets a second watcher start.
         private static Mutex watcherMutex;
         private static FileSystemWatcher settingsWatcher;
 
-        // ---- Watcher --------------------------------------------------------
+        private static Instance instance;
+        private static LiveSettings live;
+        private static AutoResetEvent signal;
+        private static SessionListener listener;
+        private static Dictionary<string, Registration> registrations;
 
-        private static void RunWatcher()
+        private static WatcherMode mode = WatcherMode.Muting;
+        private static bool quit;
+        private static bool passDue;
+        private static string reason;
+        private static int nextPassTick;
+        private static int followUp = -1;
+        private static int failedPasses;
+        private static string lastError;
+        private static bool trimmed;
+
+        public static void Run()
         {
+            instance = Instance.Self;
             bool owned;
-            watcherMutex = new Mutex(true, "Local\\" + AppName + ".Watcher", out owned);
+            watcherMutex = new Mutex(true, instance.WatcherMutex, out owned);
             if (!owned) return; // a watcher is already running
 
-            LiveSettings live = new LiveSettings(SettingsFile.DefaultPath, Log);
-            Log("Watcher started (pid " + GetCurrentProcessId() + "). " + Describe(live.Current));
+            // Opened before anything slow, so a command sent right after the
+            // start finds a watcher that answers.
+            ControlWindow control = null;
+            try { control = new ControlWindow(instance, Handle, WhileMenuOpen); }
+            catch (Exception ex)
+            {
+                Log.Write("Cannot open the control window (" + ex.Message + "). Muting works, but pause, stop and the tray icon do not.");
+            }
 
-            AutoResetEvent signal = new AutoResetEvent(false);
+            live = new LiveSettings(instance, Log.Write);
+            Log.Write("Watcher started (pid " + Win32.GetCurrentProcessId() + "). " + Describe(live.Current));
+
+            signal = new AutoResetEvent(false);
             try
             {
                 settingsWatcher = SettingsFile.Watch(live.FilePath, delegate
@@ -51,76 +83,234 @@ namespace DiscordStreamMute
             }
             catch (Exception ex)
             {
-                Log("Cannot watch " + SettingsFile.FileName + " (" + ex.Message + "). Edits apply within " + SafetyScanSeconds + " seconds instead.");
+                Log.Write("Cannot watch " + SettingsFile.FileName + " (" + ex.Message + "). Edits apply within " + SafetyScanSeconds + " seconds instead.");
             }
-            SessionListener listener = new SessionListener(signal);
-            Dictionary<string, Registration> registrations = new Dictionary<string, Registration>();
+            listener = new SessionListener(signal);
+            registrations = new Dictionary<string, Registration>();
+            IntPtr[] handles = { signal.SafeWaitHandle.DangerousGetHandle() };
 
-            string reason = "startup";
-            string lastError = null;
-            int followUp = -1;
-            bool trimmed = false;
-
-            while (true)
+            passDue = true;
+            reason = "startup";
+            while (!quit)
             {
-                bool locked = PassLock.Enter(2000);
-                try
+                RunPassIfDue();
+                if (control != null)
                 {
-                    // Looked at first on every pass, so a pass never runs on
-                    // settings older than the file.
-                    string passReason = reason;
-                    if (live.Refresh())
+                    bool hadIcon = control.Tray.Visible;
+                    // A request that arrives inside Show can change the mode.
+                    WatcherMode shown;
+                    do
                     {
-                        passReason = "settings changed";
-                        Log("Settings changed. " + Describe(live.Current));
+                        shown = mode;
+                        control.Tray.Show(shown);
                     }
-                    Settings settings = live.Current;
-                    Audio.SyncRegistrations(settings.Devices, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log);
-                    foreach (SessionInfo s in Audio.Scan(settings, Audio.ActionMute))
-                    {
-                        if (s.Changed) Log("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
-                    }
-                    lastError = null;
+                    while (shown != mode);
+                    // Showing the icon loads the shell's libraries. Back to
+                    // muting, they are not needed until the next pause.
+                    if (hadIcon && !control.Tray.Visible) TrimMemory();
                 }
-                catch (Exception ex)
-                {
-                    if (ex.Message != lastError)
-                    {
-                        Log("Scan failed: " + ex.Message);
-                        lastError = ex.Message;
-                    }
-                }
-                finally
-                {
-                    if (locked) PassLock.Exit();
-                }
+                if (quit) break;
+                Wait(handles, control != null && control.Tray.Refused);
+                if (control != null) control.Pump();
+            }
 
-                // Left alone, .NET lets the leftovers of every pass pile up for a
-                // long time before it cleans up (measured: about 0.7 MB per
-                // minute). Almost nothing here stays alive between passes, so
-                // cleaning up after each one is cheap and keeps memory flat.
-                GC.Collect();
+            if (control != null)
+            {
+                control.Tray.Show(WatcherMode.Muting);
+                control.Destroy();
+            }
+            Audio.DropRegistrations(registrations, listener);
+            Log.Write("Watcher stopped.");
+        }
 
-                if (!trimmed)
-                {
-                    trimmed = true;
-                    TrimMemory();
-                }
+        // Sleeps until a pass is due, the audio or settings signal fires, or a
+        // window message arrives. Only the first two make a pass due: a status
+        // query or a tray click never starts a scan.
+        private static void Wait(IntPtr[] handles, bool trayRefused)
+        {
+            const uint Infinite = 0xFFFFFFFF;
+            uint timeout;
+            if (mode == WatcherMode.Paused) timeout = trayRefused ? 2000 : Infinite;
+            else if (passDue) timeout = 0;
+            else timeout = (uint)Math.Max(0, unchecked(nextPassTick - Environment.TickCount));
 
-                int wait = SafetyScanSeconds * 1000;
-                if (followUp >= 0 && followUp < FollowUpDelaysMs.Length) wait = FollowUpDelaysMs[followUp++];
-                else followUp = -1;
+            // 0x04FF = QS_ALLINPUT, 4 = MWMO_INPUTAVAILABLE
+            uint woke = Win32.MsgWaitForMultipleObjectsEx(1, handles, timeout, 0x04FF, 4);
+            if (woke == 0) OnSignal();
+            // 258 = WAIT_TIMEOUT
+            else if (woke == 258 && mode != WatcherMode.Paused) passDue = true;
+        }
 
-                if (signal.WaitOne(wait))
+        private static void OnSignal()
+        {
+            passDue = true;
+            reason = "session event";
+            followUp = 0;
+        }
+
+        // The tray menu blocks the loop thread until it closes. Windows keeps
+        // calling this meanwhile, so passes go on at their usual times.
+        private static void WhileMenuOpen()
+        {
+            if (signal.WaitOne(0)) OnSignal();
+            if (mode != WatcherMode.Paused && unchecked(nextPassTick - Environment.TickCount) <= 0) passDue = true;
+            RunPassIfDue();
+        }
+
+        private static void RunPassIfDue()
+        {
+            if (!passDue || mode == WatcherMode.Paused) return;
+            passDue = false;
+            bool ok = RunPass(reason);
+
+            // Left alone, .NET lets the leftovers of every pass pile up for a
+            // long time before it cleans up (measured: about 0.7 MB per
+            // minute). Almost nothing here stays alive between passes, so
+            // cleaning up after each one is cheap and keeps memory flat.
+            GC.Collect();
+            if (!trimmed)
+            {
+                trimmed = true;
+                TrimMemory();
+            }
+
+            if (ok)
+            {
+                failedPasses = 0;
+                if (mode == WatcherMode.Failing)
                 {
-                    reason = "session event";
-                    followUp = 0;
-                }
-                else
-                {
-                    reason = followUp < 0 ? "safety scan" : "session event, follow-up";
+                    mode = WatcherMode.Muting;
+                    Log.Write("Muting works again.");
                 }
             }
+            else if (++failedPasses >= FailingAfterPasses && mode == WatcherMode.Muting)
+            {
+                mode = WatcherMode.Failing;
+                Log.Write("Not working: " + failedPasses + " passes in a row failed.");
+            }
+
+            int wait = SafetyScanSeconds * 1000;
+            if (followUp >= 0 && followUp < FollowUpDelaysMs.Length) wait = FollowUpDelaysMs[followUp++];
+            else followUp = -1;
+            nextPassTick = unchecked(Environment.TickCount + wait);
+            reason = followUp < 0 ? "safety scan" : "session event, follow-up";
+        }
+
+        // One mute pass. False when Core Audio threw, or when a session that
+        // should be muted is still playing after the pass.
+        private static bool RunPass(string passReason)
+        {
+            bool locked = instance.PassLock.Enter(2000);
+            try
+            {
+                if (PassHook != null) PassHook(passReason);
+
+                // Looked at first on every pass, so a pass never runs on
+                // settings older than the file.
+                if (live.Refresh())
+                {
+                    passReason = "settings changed";
+                    Log.Write("Settings changed. " + Describe(live.Current));
+                }
+                Settings settings = live.Current;
+                Audio.SyncRegistrations(settings.Devices, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log.Write);
+
+                string notMuted = null;
+                foreach (SessionInfo s in Audio.Scan(settings, Audio.ActionMute))
+                {
+                    if (s.Changed) Log.Write("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
+                    else if (s.TargetApp && !s.Muted) notMuted = s.App + " (pid " + s.ProcessId + ") on " + s.Device;
+                }
+                if (notMuted != null) throw new InvalidOperationException("Windows did not mute " + notMuted);
+                lastError = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (ex.Message != lastError)
+                {
+                    Log.Write("Scan failed: " + ex.Message);
+                    lastError = ex.Message;
+                }
+                return false;
+            }
+            finally
+            {
+                if (locked) instance.PassLock.Exit();
+            }
+        }
+
+        // Runs on the loop thread, called by the control window. Besides the
+        // loop's own pump, that happens inside Shell_NotifyIcon and inside the
+        // tray menu, never inside a pass, so the work is done here and the
+        // answer is the mode after it. Every request is safe to repeat.
+        private static WatcherMode Handle(WatcherRequest request)
+        {
+            switch (request)
+            {
+                case WatcherRequest.Pause:
+                    if (mode != WatcherMode.Paused) Pause();
+                    break;
+                case WatcherRequest.Resume:
+                    if (mode == WatcherMode.Paused)
+                    {
+                        mode = WatcherMode.Muting;
+                        failedPasses = 0;
+                        Log.Write("Resumed.");
+                        ScanNow("resumed");
+                    }
+                    break;
+                case WatcherRequest.ScanNow:
+                    if (mode != WatcherMode.Paused)
+                    {
+                        // Also reads settings.txt again, whatever its time stamp says.
+                        live.MarkDirty();
+                        ScanNow("asked");
+                    }
+                    break;
+                case WatcherRequest.Quit:
+                    quit = true;
+                    break;
+            }
+            return mode;
+        }
+
+        private static void ScanNow(string why)
+        {
+            passDue = true;
+            reason = why;
+            followUp = -1;
+            RunPassIfDue();
+        }
+
+        // Unmutes what the watcher muted and stops listening. Nothing is
+        // written to disk: a pause ends with this process, so the tool is
+        // always muting again after a restart.
+        private static void Pause()
+        {
+            bool locked = instance.PassLock.Enter(PauseLockWaitMs);
+            try
+            {
+                live.Refresh();
+                foreach (SessionInfo s in Audio.Scan(live.Current, Audio.ActionUnmute))
+                {
+                    if (s.Changed) Log.Write("Unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [paused]");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Could not unmute for the pause: " + ex.Message);
+            }
+            finally
+            {
+                if (locked) instance.PassLock.Exit();
+            }
+            Audio.DropRegistrations(registrations, listener);
+            mode = WatcherMode.Paused;
+            passDue = false;
+            failedPasses = 0;
+            lastError = null;
+            Log.Write("Paused. Nothing is muted until it is resumed or the watcher starts again.");
         }
 
         // Startup code and data are not needed again, so hand that memory back.
@@ -129,37 +319,38 @@ namespace DiscordStreamMute
             GC.Collect();
             GC.WaitForPendingFinalizers();
             GC.Collect();
-            SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
-        }
-
-        private static void Log(string message)
-        {
-            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + message;
-            try
-            {
-                FileInfo info = new FileInfo(LogPath);
-                if (info.Exists && info.Length > 256 * 1024)
-                {
-                    string[] lines = File.ReadAllLines(LogPath);
-                    int keep = Math.Min(lines.Length, 200);
-                    string[] tail = new string[keep];
-                    Array.Copy(lines, lines.Length - keep, tail, 0, keep);
-                    File.WriteAllLines(LogPath, tail);
-                }
-                File.AppendAllText(LogPath, line + Environment.NewLine);
-            }
-            catch { }
+            Win32.SetProcessWorkingSetSize(Win32.GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
         }
 
         private static string Describe(Settings settings)
         {
-            return "Devices: " + string.Join(" | ", settings.Devices.ToArray()) + ". Apps: " + string.Join(", ", settings.Apps.ToArray()) + ".";
+            string devices = settings.Devices.Count == 0 ? "none picked" : string.Join(" | ", settings.Devices.ToArray());
+            return "Devices: " + devices + ". Apps: " + string.Join(", ", settings.Apps.ToArray()) + ".";
         }
+    }
 
-        [DllImport("kernel32.dll")]
-        private static extern IntPtr GetCurrentProcess();
-
-        [DllImport("kernel32.dll")]
-        private static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr minimum, IntPtr maximum);
+    // The log beside the running exe. Kept short: the newest 200 lines once it
+    // passes 256 KB.
+    internal static class Log
+    {
+        public static void Write(string message)
+        {
+            string path = Instance.Self.LogPath;
+            string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + message;
+            try
+            {
+                FileInfo info = new FileInfo(path);
+                if (info.Exists && info.Length > 256 * 1024)
+                {
+                    string[] lines = File.ReadAllLines(path);
+                    int keep = Math.Min(lines.Length, 200);
+                    string[] tail = new string[keep];
+                    Array.Copy(lines, lines.Length - keep, tail, 0, keep);
+                    File.WriteAllLines(path, tail);
+                }
+                File.AppendAllText(path, line + Environment.NewLine);
+            }
+            catch { }
+        }
     }
 }

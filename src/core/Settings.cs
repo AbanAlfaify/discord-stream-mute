@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -18,6 +17,15 @@ namespace DiscordStreamMute
 
         // Lines the parser did not understand. Reported, never saved back.
         public List<string> Ignored = new List<string>();
+
+        public Settings Clone()
+        {
+            Settings copy = new Settings();
+            copy.Devices.AddRange(Devices);
+            copy.Apps.AddRange(Apps);
+            copy.Ignored.AddRange(Ignored);
+            return copy;
+        }
 
         public bool SameTargets(Settings other)
         {
@@ -43,49 +51,57 @@ namespace DiscordStreamMute
     {
         public const string FileName = "settings.txt";
 
-        // Next to the running exe, like the log: the installed copy keeps its
-        // settings in %LOCALAPPDATA%\DiscordStreamMute, a dev build in its own folder.
-        public static readonly string DefaultPath = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), FileName);
-
-        // Every device is optional: one that is unplugged or switched off is
-        // skipped, and picked up again within a few seconds of coming back.
+        // Nothing is picked until the user picks it.
         public static Settings Defaults()
         {
             Settings settings = new Settings();
-            settings.Devices.Add("Elgato Wave:XLR (Elgato Virtual Audio)");
-            settings.Devices.Add("Headphones (Elgato Wave:XLR)");
-            settings.Devices.Add("Headphones (Arctis Nova Pro Wireless)");
             settings.Apps.Add("Discord");
             return settings;
         }
 
         // A missing file is created from the defaults. A file that exists but
         // cannot be used throws, so nothing is overwritten by mistake.
-        public static Settings Load(string path)
+        public static Settings Load(Instance instance)
         {
-            if (!File.Exists(path))
-            {
-                SettingsLock.Enter();
-                try
-                {
-                    // Looked at again under the lock: another process may
-                    // have created the file and picked into it meanwhile.
-                    if (!File.Exists(path))
-                    {
-                        Settings seeded = Defaults();
-                        Save(path, seeded);
-                        return seeded;
-                    }
-                }
-                finally { SettingsLock.Exit(); }
-            }
+            if (!File.Exists(instance.SettingsPath)) return Update(instance, delegate(Settings created) { });
+            return Read(instance.SettingsPath);
+        }
+
+        private static Settings Read(string path)
+        {
             Settings settings;
             string problem;
             if (!TryRead(path, out settings, out problem))
             {
-                throw new InvalidOperationException(path + ": " + problem + ". Fix it, or delete it to restore the defaults.");
+                throw new InvalidOperationException(path + ": " + problem + ". Fix it, or delete it to start again with nothing picked.");
             }
             return settings;
+        }
+
+        public static Settings Update(Action<Settings> change)
+        {
+            return Update(Instance.Self, change);
+        }
+
+        // The one way to change settings.txt. Reads the file, runs change on
+        // what it holds and saves when that altered what gets muted, holding
+        // the copy's SettingsLock throughout, so a pick in the window, a
+        // command in a terminal and an install never save over each other. A
+        // missing file starts from the defaults and is always saved. Returns
+        // the settings as they are now.
+        public static Settings Update(Instance instance, Action<Settings> change)
+        {
+            instance.SettingsLock.Enter();
+            try
+            {
+                bool missing = !File.Exists(instance.SettingsPath);
+                Settings settings = missing ? Defaults() : Read(instance.SettingsPath);
+                Settings before = settings.Clone();
+                change(settings);
+                if (missing || !settings.SameTargets(before)) Save(instance, settings);
+                return settings;
+            }
+            finally { instance.SettingsLock.Exit(); }
         }
 
         // An empty file counts as a problem: an editor that truncates before it
@@ -160,8 +176,9 @@ namespace DiscordStreamMute
         }
 
         // Written to a temp file first, so a reader never sees half of it.
-        public static void Save(string path, Settings settings)
+        public static void Save(Instance instance, Settings settings)
         {
+            string path = instance.SettingsPath;
             StringBuilder text = new StringBuilder();
             text.AppendLine("# Discord Stream Mute settings. The watcher applies edits to this file within a second.");
             text.AppendLine("# device = <playback device name>  As --list shows it: without the counter, such as \"2- \", that");
@@ -174,7 +191,7 @@ namespace DiscordStreamMute
 
             // Every writer stages through the same .tmp, so the lock is taken
             // here too, for a caller that saves without having read first.
-            SettingsLock.Enter();
+            instance.SettingsLock.Enter();
             try
             {
                 string temp = path + ".tmp";
@@ -198,10 +215,19 @@ namespace DiscordStreamMute
                 }
 
                 try { File.Delete(temp); } catch { }
-                throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")."
-                    + (busy ? " Another program may have the file open. Close it and try again." : ""));
+                string hint = "";
+                if (busy)
+                {
+                    // Windows answers "access denied" for a read-only file too.
+                    bool readOnly = false;
+                    try { readOnly = (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0; } catch { }
+                    hint = readOnly
+                        ? " The file is read-only. Clear that in its properties and try again."
+                        : " Another program may have the file open. Close it and try again.";
+                }
+                throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")." + hint);
             }
-            finally { SettingsLock.Exit(); }
+            finally { instance.SettingsLock.Exit(); }
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -226,27 +252,37 @@ namespace DiscordStreamMute
 
         public Settings Current { get; private set; }
 
-        public LiveSettings(string path, LogWriter log)
+        public LiveSettings(Instance instance, LogWriter log)
         {
-            FilePath = path;
+            FilePath = instance.SettingsPath;
             this.log = log;
             ReadStamp(out stampTime, out stampLength);
+
+            Settings read = null;
+            string problem = null;
             try
             {
-                Current = SettingsFile.Load(path);
-                NoteIgnored(Current);
+                if (!File.Exists(FilePath)) read = SettingsFile.Load(instance);
+                else SettingsFile.TryRead(FilePath, out read, out problem);
             }
-            catch (Exception ex)
+            catch (Exception ex) { problem = ex.Message; }
+
+            if (read != null)
             {
-                Current = SettingsFile.Defaults();
-                // The stamp read above belongs to a file that was never
-                // applied. A lock that is let go does not change the stamp, so
-                // keeping it would leave the defaults in place until the next
-                // write. Forgetting it makes every pass try again.
-                stampLength = NeverRead;
-                lastProblem = ex.Message;
-                log("Settings not applied: " + ex.Message + " Using the built-in defaults until it is fixed.");
+                Current = read;
+                NoteIgnored(Current);
+                return;
             }
+            Current = SettingsFile.Defaults();
+            // The stamp read above belongs to a file that was never applied. A
+            // program that closes the file does not change the stamp, so
+            // keeping it would leave nothing picked until the next write.
+            // Forgetting it makes every pass try again.
+            stampLength = NeverRead;
+            // The text Refresh compares with, so the first pass does not log
+            // the same problem a second time.
+            lastProblem = problem;
+            log("Settings not applied: " + problem + ". Nothing is muted until it is fixed.");
         }
 
         // Called when the file system reports a write, which a timestamp can miss.
@@ -272,7 +308,7 @@ namespace DiscordStreamMute
                 if (problem != lastProblem)
                 {
                     lastProblem = problem;
-                    log("Settings not applied: " + problem + ". Keeping the last good settings.");
+                    log("Settings not applied: " + problem + ". Keeping the settings in use.");
                 }
                 return false;
             }

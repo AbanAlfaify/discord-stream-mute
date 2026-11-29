@@ -7,17 +7,118 @@ using System.Text;
 
 namespace DiscordStreamMute
 {
-    internal static partial class Program
+    internal sealed class Arguments
     {
-        private static Settings OneShot(List<string> devices, List<string> apps)
+        // "open" stands for no option: a double-click, or the Start menu.
+        public string Mode = "open";
+        public string PickTarget;
+        public List<string> Devices = new List<string>();
+        public List<string> Apps = new List<string>();
+
+        public static Arguments Parse(string[] args)
         {
-            Settings settings = SettingsFile.Load(SettingsFile.DefaultPath);
-            if (devices.Count > 0) settings.Devices = devices;
-            if (apps.Count > 0) settings.Apps = apps;
+            Arguments a = new Arguments();
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i].ToLowerInvariant();
+                if (arg == "--device" && i + 1 < args.Length) a.Devices.Add(Audio.CleanName(args[++i]));
+                else if (arg == "--app" && i + 1 < args.Length) a.Apps.Add(args[++i]);
+                else if ((arg == "--add-device" || arg == "--remove-device") && i + 1 < args.Length)
+                {
+                    a.Mode = arg.Substring(2);
+                    a.PickTarget = args[++i];
+                }
+                else if (arg.StartsWith("--")) a.Mode = arg.Substring(2);
+                else a.Mode = "help";
+            }
+            return a;
+        }
+    }
+
+    // The commands that print something and exit. Each acts on the copy it is
+    // run from: its settings.txt and its watcher. Only --install and
+    // --uninstall reach for the installed copy.
+    internal static class Cli
+    {
+        public static int Run(Arguments a)
+        {
+            StringBuilder output = new StringBuilder();
+            string notConnected = a.Devices.Count == 0 ? "(saved, not connected)" : "(not connected)";
+            int exitCode = 0;
+            bool usedThisCopy = true;
+            try
+            {
+                switch (a.Mode)
+                {
+                    case "list": ShowList(output, OneShot(a), notConnected); break;
+                    case "once": Act(output, OneShot(a), Audio.ActionMute, notConnected); break;
+                    case "unmute":
+                        if (WatcherMutesAgain(a.Devices))
+                        {
+                            output.AppendLine("Warning: the watcher is running and will mute Discord again within seconds. Use --pause or --stop first.");
+                        }
+                        Act(output, OneShot(a), Audio.ActionUnmute, notConnected);
+                        break;
+                    case "status": ShowStatus(output, OneShot(a), notConnected); break;
+                    case "add-device": PickDevice(output, a.PickTarget, true); break;
+                    case "remove-device": PickDevice(output, a.PickTarget, false); break;
+                    case "pause": exitCode = Ask(output, WatcherRequest.Pause); break;
+                    case "resume": exitCode = Ask(output, WatcherRequest.Resume); break;
+                    case "stop":
+                        output.AppendLine(Setup.StopWatcher(Instance.Self)
+                            ? "Stopped the watcher. It starts again at the next login, or with --install."
+                            : "The watcher was not running.");
+                        break;
+                    case "install":
+                        Setup.Describe(output, Setup.Install(Instance.Installed, Instance.Self.ExePath, a.Devices, a.Apps));
+                        usedThisCopy = false;
+                        break;
+                    case "uninstall":
+                        Setup.Uninstall(Instance.Installed, output);
+                        usedThisCopy = false;
+                        break;
+                    default:
+                        ShowHelp(output);
+                        usedThisCopy = false;
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                output.AppendLine("Error: " + ex.Message);
+                exitCode = 1;
+            }
+            if (usedThisCopy && !Instance.Self.IsInstalled)
+            {
+                output.AppendLine();
+                output.AppendLine("This is not the installed copy. It used " + Instance.Self.SettingsPath + " and the watcher started from that folder.");
+            }
+            Print(output.ToString());
+            return exitCode;
+        }
+
+        private static Settings OneShot(Arguments a)
+        {
+            Settings settings = SettingsFile.Load(Instance.Self);
+            if (a.Devices.Count > 0) settings.Devices = a.Devices;
+            if (a.Apps.Count > 0) settings.Apps = a.Apps;
             return settings;
         }
 
-        // ---- Command line modes ---------------------------------------------
+        // False for devices given with --device that nothing saved covers:
+        // the watcher does not mute those, so it will not undo the unmute.
+        private static bool WatcherMutesAgain(List<string> oneRunDevices)
+        {
+            WatcherStatus status = WatcherLink.Send(WatcherRequest.Query);
+            if (status == WatcherStatus.NotRunning || status == WatcherStatus.Paused) return false;
+            if (oneRunDevices.Count == 0) return true;
+
+            Settings saved;
+            string problem;
+            if (!SettingsFile.TryRead(Instance.Self.SettingsPath, out saved, out problem)) return true;
+            List<DeviceInfo> rows = DevicePicker.List(saved);
+            return rows.Exists(delegate(DeviceInfo row) { return row.Picked && Audio.MatchesAny(oneRunDevices, row.Name); });
+        }
 
         private static string FormatSession(SessionInfo s)
         {
@@ -103,8 +204,9 @@ namespace DiscordStreamMute
                     o.AppendLine("Picked: " + entries);
                     foreach (DeviceInfo d in result.Devices)
                     {
-                        if (!d.Connected) o.AppendLine("    not connected right now, muted once it connects");
-                        else if (!string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase)) o.AppendLine("    covers " + d.Name);
+                        const string later = "not connected right now, muted once it connects";
+                        if (!string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase)) o.AppendLine("    covers " + d.Name + (d.Connected ? "" : " (" + later + ")"));
+                        else if (!d.Connected) o.AppendLine("    " + later);
                     }
                     break;
                 case PickOutcome.AlreadyPicked:
@@ -113,21 +215,21 @@ namespace DiscordStreamMute
                     break;
                 case PickOutcome.NotPicked:
                     o.AppendLine("Nothing saved covers \"" + name + "\". Saved devices:");
-                    foreach (string saved in SettingsFile.Load(SettingsFile.DefaultPath).Devices) o.AppendLine("    " + saved);
+                    foreach (string saved in SettingsFile.Load(Instance.Self).Devices) o.AppendLine("    " + saved);
                     break;
                 case PickOutcome.Unpicked:
                 case PickOutcome.StillCovered:
                     if (entries.Length > 0) o.AppendLine("Unpicked: " + entries);
                     foreach (SessionInfo s in result.Unmuted) o.AppendLine("    unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
-                    if (result.Outcome == PickOutcome.Unpicked && result.Unmuted.Count == 0) o.AppendLine("    nothing to unmute");
+                    if (result.Outcome == PickOutcome.Unpicked && result.Unmuted.Count == 0 && !result.WatcherBusy) o.AppendLine("    nothing to unmute");
                     if (result.Outcome == PickOutcome.StillCovered)
                     {
                         o.AppendLine("Still picked: " + name + " is covered by the pattern " + covering + " in " + SettingsFile.FileName + ", which also covers other devices.");
-                        o.AppendLine("    Edit " + SettingsFile.DefaultPath + " to change the pattern.");
+                        o.AppendLine("    Edit " + Instance.Self.SettingsPath + " to change the pattern.");
                     }
                     if (result.WatcherBusy)
                     {
-                        o.AppendLine("Warning: the watcher did not finish its pass in " + DevicePicker.UnpickWaitMs / 1000 + " seconds, so it may mute Discord there once more.");
+                        o.AppendLine("Warning: the watcher did not finish its pass in " + DevicePicker.UnpickWaitMs / 1000 + " seconds, so it may mute Discord there once more. After that it leaves the device alone.");
                         o.AppendLine("    If it stays muted: --unmute --device \"" + name + "\"");
                     }
                     break;
@@ -137,58 +239,111 @@ namespace DiscordStreamMute
             {
                 if (!d.VoiceChat) continue;
                 o.AppendLine("Warning: Discord plays the call itself on " + d.Name + ". With it picked, you no longer hear voice chat.");
-                o.AppendLine("    Undo with --remove-device \"" + name + "\"");
+                foreach (string entry in d.CoveredBy)
+                {
+                    if (!string.Equals(entry, name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        o.AppendLine("    It is picked by the pattern " + entry + ": edit " + SettingsFile.FileName + " to change it, or --remove-device \"" + entry + "\"");
+                    }
+                    else if (result.Outcome == PickOutcome.Picked) o.AppendLine("    Undo with --remove-device \"" + name + "\"");
+                    else o.AppendLine("    Unpick it with --remove-device \"" + name + "\"");
+                }
+            }
+        }
+
+        private static int Ask(StringBuilder o, WatcherRequest request)
+        {
+            switch (WatcherLink.Send(request))
+            {
+                case WatcherStatus.Paused:
+                    o.AppendLine("Paused. Discord is not muted anywhere until --resume, or until the watcher starts again at the next sign-in.");
+                    return 0;
+                case WatcherStatus.Muting:
+                    o.AppendLine("Muting. Discord stays muted on the picked devices.");
+                    return 0;
+                case WatcherStatus.Failing:
+                    o.AppendLine("The watcher is running, but muting is not working. --status shows the log.");
+                    return 1;
+                case WatcherStatus.NotResponding:
+                    o.AppendLine("The watcher is not responding. --stop ends it.");
+                    return 1;
+                default:
+                    o.AppendLine("The watcher is not running.");
+                    return 1;
             }
         }
 
         private static void ShowStatus(StringBuilder o, Settings settings, string notConnected)
         {
-            List<Process> watchers = OtherInstances();
-            if (watchers.Count == 0) o.AppendLine("Watcher:      not running");
-            foreach (Process p in watchers)
+            Instance me = Instance.Self;
+            WatcherStatus status = WatcherLink.Send(WatcherRequest.Query);
+            string state;
+            switch (status)
             {
-                p.Refresh();
-                o.AppendLine(string.Format("Watcher:      running (pid {0}, {1:0.0} MB in RAM, {2:0.0} MB private)", p.Id, p.WorkingSet64 / 1048576.0, p.PrivateMemorySize64 / 1048576.0));
+                case WatcherStatus.Muting: state = "running, muting"; break;
+                case WatcherStatus.Paused: state = "running, paused: nothing is muted until --resume or the next sign-in"; break;
+                case WatcherStatus.Failing: state = "running, not working: the log below says why"; break;
+                case WatcherStatus.NotResponding: state = "not responding: --stop ends it"; break;
+                default: state = "not running"; break;
             }
-            o.AppendLine("Login entry:  " + (File.Exists(StartupLnk) ? StartupLnk : "not installed"));
-            o.AppendLine("Settings:     " + SettingsFile.DefaultPath);
+            o.AppendLine("Watcher:      " + state + Memory(WatcherLink.ProcessId(me)));
+
+            if (!LoginEntry.Exists(me)) o.AppendLine("Login entry:  " + (File.Exists(me.StartMenuLink) ? "off" : "not installed"));
+            else o.AppendLine("Login entry:  " + me.StartupLink + (LoginEntry.IsOn(me) ? "" : "   (turned off in Windows' startup apps)"));
+            o.AppendLine("Settings:     " + me.SettingsPath);
             o.AppendLine();
             Act(o, settings, Audio.ActionReport, notConnected);
 
-            string log = File.Exists(InstalledLog) ? InstalledLog : LogPath;
-            if (File.Exists(log))
+            if (File.Exists(me.LogPath))
             {
-                string[] lines = File.ReadAllLines(log);
+                string[] lines = File.ReadAllLines(me.LogPath);
                 o.AppendLine();
                 o.AppendLine("Recent log:");
                 for (int i = Math.Max(0, lines.Length - 8); i < lines.Length; i++) o.AppendLine("    " + lines[i]);
             }
         }
 
+        private static string Memory(int pid)
+        {
+            if (pid == 0) return "";
+            try
+            {
+                using (Process p = Process.GetProcessById(pid))
+                {
+                    return string.Format(" (pid {0}, {1:0.0} MB in RAM, {2:0.0} MB private)", p.Id, p.WorkingSet64 / 1048576.0, p.PrivateMemorySize64 / 1048576.0);
+                }
+            }
+            catch { return ""; }
+        }
+
         private static void ShowHelp(StringBuilder o)
         {
-            o.AppendLine(Title);
+            o.AppendLine(App.Title);
             o.AppendLine();
-            o.AppendLine("  (no option)   Install (copy to " + InstallDir + ", run at every login, start now).");
+            o.AppendLine("  (no option)   Open the window. From a copy that is not installed: install it first");
+            o.AppendLine("                (copy to " + Instance.Installed.Dir + ", run at every login, start now).");
+            o.AppendLine("  --install     Install or upgrade without opening the window, and print what was set up.");
+            o.AppendLine("  --window      Open the window of this copy without installing it.");
             o.AppendLine("  --watch       Run the watcher. This is what the login entry does.");
-            o.AppendLine("  --install     Same as no option.");
             o.AppendLine("  --status      Watcher, login entry, current mute state, recent log.");
             o.AppendLine("  --list        Every playback device and the apps on it, plus saved devices that are not connected.");
             o.AppendLine("  --add-device \"<name or pattern>\"      Pick a device to mute on.");
             o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it and unmute the apps on it once.");
+            o.AppendLine("  --pause       Unmute on the picked devices and stop muting until --resume or the next sign-in.");
+            o.AppendLine("  --resume      Mute again after --pause.");
             o.AppendLine("  --once        Mute once and exit.");
             o.AppendLine("  --stop        Stop the watcher until the next login.");
-            o.AppendLine("  --unmute      Unmute on the target devices (use --stop first).");
-            o.AppendLine("  --uninstall   Stop the watcher, unmute on the picked devices, remove the login entry and files.");
+            o.AppendLine("  --unmute      Unmute on the target devices (use --pause or --stop first).");
+            o.AppendLine("  --uninstall   Stop the watcher, unmute on the picked devices, remove the shortcuts and files.");
             o.AppendLine();
-            o.AppendLine("  What gets muted is saved in " + SettingsFile.DefaultPath + ".");
+            o.AppendLine("  What gets muted is saved in " + Instance.Self.SettingsPath + ".");
             o.AppendLine("  --device \"<pattern>\" and --app <name> go with --install to save them there,");
             o.AppendLine("  or with --list, --once, --unmute and --status to use them for that run only.");
         }
 
         // Writes to the pipe or file when output is redirected, to the parent
         // terminal when there is one, and to a message box otherwise.
-        private static void Print(string text)
+        public static void Print(string text)
         {
             IntPtr handle = GetStdHandle(-11);
             bool redirected = handle != IntPtr.Zero && handle != new IntPtr(-1) && GetFileType(handle) != 0;
@@ -196,7 +351,7 @@ namespace DiscordStreamMute
             {
                 if (!AttachConsole(-1))
                 {
-                    MessageBoxW(IntPtr.Zero, text, Title, 0x40);
+                    MessageBoxW(IntPtr.Zero, text, App.Title, 0x40);
                     return;
                 }
                 text = Environment.NewLine + text;
