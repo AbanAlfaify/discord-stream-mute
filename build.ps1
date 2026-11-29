@@ -62,6 +62,7 @@ function Find-SignTool {
 
     $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
     $newest = Get-ChildItem -Path "$kits\10.*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $v = $null; [version]::TryParse($_.Directory.Parent.Name, [ref]$v) } |
         Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
         Select-Object -First 1
     if (-not $newest) {
