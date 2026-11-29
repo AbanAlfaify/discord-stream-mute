@@ -17,9 +17,9 @@ This tool applies the mute automatically.
 - Starts hidden at login. No window, about 8 MB of RAM.
 - Mutes the `Discord` process on the playback devices you pick. Until you pick
   others, that is:
-  - `*Elgato Wave:XLR (Elgato Virtual Audio)`
-  - `Headphones (*Elgato Wave:XLR)`
-  - `Headphones (*Arctis Nova Pro Wireless)`
+  - `Elgato Wave:XLR (Elgato Virtual Audio)`
+  - `Headphones (Elgato Wave:XLR)`
+  - `Headphones (Arctis Nova Pro Wireless)`
 - Every device is optional. One that is unplugged or switched off is skipped,
   and picked up again within about 5 seconds of coming back.
 - Follows edits to its settings while it runs. Picking or unpicking a device
@@ -59,12 +59,12 @@ with `| Out-Host`.
 | `--install` | Same as no option. |
 | `--status` | Watcher, login entry, current mute state, recent log. |
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
-| `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list` and it is saved as a pattern that skips Windows' counter. |
-| `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. |
+| `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
+| `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. A pattern must be written exactly as it is saved. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. |
 | `--unmute` | Unmute Discord on the target devices. Use `--stop` first. |
-| `--uninstall` | Stop the watcher and remove the login entry. |
+| `--uninstall` | Stop the watcher, unmute Discord on the picked devices, and remove the login entry and the installed files. |
 
 Check on the installed copy:
 
@@ -81,14 +81,19 @@ edit it. The running watcher applies a change within a second.
 
 ```
 # Lines starting with # are comments.
-device = Headphones (*Arctis Nova Pro Wireless)
-device = *Elgato Wave:XLR (Elgato Virtual Audio)
+device = Headphones (Arctis Nova Pro Wireless)
+device = Elgato Wave:XLR (Elgato Virtual Audio)
 app = Discord
 ```
 
-- `device` is a playback device name. `*` is any run of characters and `?` is
-  one. Windows puts a counter such as `2- ` in front of some names and
-  changes it, so a pattern skips it with `*`.
+- `device` is a playback device name as `--list` shows it. Windows puts a
+  counter such as `2- ` into some names and changes it later, so the program
+  leaves the counter out everywhere: Windows' `Headphones (2- Elgato Wave:XLR)`
+  is `Headphones (Elgato Wave:XLR)` here. A name you write with its counter
+  still works.
+- A `device` line can also be a pattern, where `*` is any run of characters
+  and `?` is one. `Headphones (*)` picks every device that Windows calls
+  headphones.
 - `app` is a process name without `.exe`.
 - A line that is not `device = ...` or `app = ...` is ignored, and the watcher
   logs it. A file that is empty, locked, half-written or deleted is not
@@ -96,24 +101,36 @@ app = Discord
 - The program rewrites the whole file when you pick or unpick a device, so
   comments you add by hand are lost then.
 
-To pick without editing the file, use the commands. `--add-device` turns a
-name into a pattern by replacing the counter with `*`, and does nothing for a
-device that is already picked.
+To pick without editing the file, use the commands. `--add-device` saves the
+name and does nothing for a device that is already picked. Commands that run
+at the same time do not lose each other's changes.
 
 ```powershell
 .\DiscordStreamMute.exe --list | Out-Host
-.\DiscordStreamMute.exe --add-device "Headphones (2- Elgato Wave:XLR)" | Out-Host
-.\DiscordStreamMute.exe --remove-device "Headphones (*Elgato Wave:XLR)" | Out-Host
+.\DiscordStreamMute.exe --add-device "Headphones (Elgato Wave:XLR)" | Out-Host
+.\DiscordStreamMute.exe --remove-device "Headphones (Elgato Wave:XLR)" | Out-Host
 ```
 
 Unpicking a device unmutes Discord on it once. The watcher only ever mutes, so
-a device you removed is not left muted. `--list` shows every active playback
-device. A saved device that is unplugged shows as `(saved, not connected)` so
-it can still be removed. Endpoints Windows lists as unplugged or disabled are
-not shown until they are active again.
+a device you removed is not left muted. If the watcher is stuck for 15 seconds
+while you unpick, the command warns that the mute may come back once.
+
+`--remove-device` with a device name removes that name and every pattern that
+covers only that device. A pattern that also covers another connected device
+stays, and the command says the device is still picked and names the pattern.
+Edit `settings.txt` to change such a pattern, or remove the whole pattern by
+giving its exact text to `--remove-device`.
+
+`--list` shows every active playback device. A saved device that is unplugged
+shows as `(saved, not connected)` so it can still be removed. `--status` shows
+it too. Endpoints Windows lists as unplugged or disabled are not shown until
+they are active again.
 
 On another PC, without editing the file, this saves the targets at install.
 Both options repeat. Installing again keeps the picks unless you pass them.
+That includes an install from version 1.1.0, which kept them in the login
+entry. If `settings.txt` cannot be read, the install stops before it changes
+anything, and a running watcher keeps running.
 
 ```powershell
 .\DiscordStreamMute.exe --install --device "Headphones (*My Headset)" --app Discord
@@ -133,6 +150,10 @@ This assumes Discord's own output device is Wave Link's `Voice chat` channel.
 If Discord is ever pointed straight at one of the target devices, for example
 the Arctis, the watcher mutes voice chat itself. Run `--stop` first in that
 case.
+
+For the same reason, do not pick `Voice chat (Elgato Virtual Audio)`. With it
+picked you no longer hear the call. `--list` marks that device, and
+`--add-device` warns when you pick it.
 
 ## License
 

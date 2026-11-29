@@ -1230,10 +1230,10 @@ namespace DiscordStreamMute
         }
     }
 
-    // settings.txt has several writers: picks from a window and from a
-    // terminal, an install, and whichever process creates the file. Each holds
-    // this from reading the file to saving it, so none of them overwrites
-    // another's change.
+    // settings.txt has several writers, each in its own process: picks, an
+    // install, and whichever one creates the file. Each holds this from
+    // reading the file to saving it, so none of them overwrites another's
+    // change.
     //
     // It is a second lock, not PassLock, because the two fail differently. A
     // watcher that cannot get PassLock runs its pass anyway, since it must
