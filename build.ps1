@@ -12,10 +12,10 @@ if (-not (Test-Path -LiteralPath $csc)) {
     throw "C# compiler not found at $csc"
 }
 
-$source = Join-Path $PSScriptRoot 'DiscordStreamMute.cs'
+$source = Join-Path $PSScriptRoot 'src'
 $output = Join-Path $PSScriptRoot 'DiscordStreamMute.exe'
 
-& $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$output" $source
+& $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$output" "/recurse:$source\*.cs"
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed (csc exit code $LASTEXITCODE)"
 }

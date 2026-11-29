@@ -141,7 +141,7 @@ and then use them for that run only.
 
 ## Publishing a release
 
-Bump the version in `DiscordStreamMute.cs`, commit, push, then run
+Bump the version in `src/Program.cs`, commit, push, then run
 `.\build.ps1 -Release`. It builds the exe and publishes it as a GitHub release.
 
 ## Watch out

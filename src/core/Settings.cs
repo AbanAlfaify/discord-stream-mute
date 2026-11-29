@@ -1,0 +1,308 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace DiscordStreamMute
+{
+    // What gets muted. Devices are playback device names without Windows' counter
+    // (see Audio.CleanName), where * stands for any run of characters and ? for
+    // one. Apps are process names without .exe.
+    internal sealed class Settings
+    {
+        public List<string> Devices = new List<string>();
+        public List<string> Apps = new List<string>();
+
+        // Lines the parser did not understand. Reported, never saved back.
+        public List<string> Ignored = new List<string>();
+
+        public bool SameTargets(Settings other)
+        {
+            return SameList(Devices, other.Devices) && SameList(Apps, other.Apps);
+        }
+
+        private static bool SameList(List<string> a, List<string> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!string.Equals(a[i], b[i], StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
+    }
+
+    // settings.txt: one "device = <pattern>" or "app = <name>" per line. Blank
+    // lines and lines starting with # are skipped. Any other line is ignored and
+    // listed in Settings.Ignored. Saving rewrites the whole file, so comments
+    // added by hand do not survive a pick or unpick.
+    internal static class SettingsFile
+    {
+        public const string FileName = "settings.txt";
+
+        // Next to the running exe, like the log: the installed copy keeps its
+        // settings in %LOCALAPPDATA%\DiscordStreamMute, a dev build in its own folder.
+        public static readonly string DefaultPath = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), FileName);
+
+        // Every device is optional: one that is unplugged or switched off is
+        // skipped, and picked up again within a few seconds of coming back.
+        public static Settings Defaults()
+        {
+            Settings settings = new Settings();
+            settings.Devices.Add("Elgato Wave:XLR (Elgato Virtual Audio)");
+            settings.Devices.Add("Headphones (Elgato Wave:XLR)");
+            settings.Devices.Add("Headphones (Arctis Nova Pro Wireless)");
+            settings.Apps.Add("Discord");
+            return settings;
+        }
+
+        // A missing file is created from the defaults. A file that exists but
+        // cannot be used throws, so nothing is overwritten by mistake.
+        public static Settings Load(string path)
+        {
+            if (!File.Exists(path))
+            {
+                SettingsLock.Enter();
+                try
+                {
+                    // Looked at again under the lock: another process may
+                    // have created the file and picked into it meanwhile.
+                    if (!File.Exists(path))
+                    {
+                        Settings seeded = Defaults();
+                        Save(path, seeded);
+                        return seeded;
+                    }
+                }
+                finally { SettingsLock.Exit(); }
+            }
+            Settings settings;
+            string problem;
+            if (!TryRead(path, out settings, out problem))
+            {
+                throw new InvalidOperationException(path + ": " + problem + ". Fix it, or delete it to restore the defaults.");
+            }
+            return settings;
+        }
+
+        // An empty file counts as a problem: an editor that truncates before it
+        // writes would otherwise look like "mute nothing". Saved files always
+        // start with comments, so a deliberate empty list is never zero bytes.
+        public static bool TryRead(string path, out Settings settings, out string problem)
+        {
+            settings = null;
+            string text;
+            try
+            {
+                // Shared, so an editor that still has the file open does not block this.
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    text = reader.ReadToEnd();
+                }
+            }
+            catch (FileNotFoundException) { problem = FileName + " does not exist"; return false; }
+            catch (DirectoryNotFoundException) { problem = FileName + " does not exist"; return false; }
+            catch (IOException ex) { problem = "cannot read " + FileName + " (" + ex.Message + ")"; return false; }
+            catch (UnauthorizedAccessException ex) { problem = "cannot read " + FileName + " (" + ex.Message + ")"; return false; }
+
+            if (text.Trim().Length == 0)
+            {
+                problem = FileName + " is empty";
+                return false;
+            }
+            settings = Parse(text);
+            problem = null;
+            return true;
+        }
+
+        private static Settings Parse(string text)
+        {
+            Settings settings = new Settings();
+            foreach (string raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+
+                int equals = line.IndexOf('=');
+                string key = equals > 0 ? line.Substring(0, equals).Trim().ToLowerInvariant() : "";
+                string value = equals > 0 ? line.Substring(equals + 1).Trim() : "";
+                List<string> target = null;
+                if (key == "device")
+                {
+                    target = settings.Devices;
+                    value = Audio.CleanName(value);
+                }
+                else if (key == "app") target = settings.Apps;
+
+                if (target == null || value.Length == 0) settings.Ignored.Add(line);
+                else if (!target.Exists(delegate(string existing) { return string.Equals(existing, value, StringComparison.OrdinalIgnoreCase); })) target.Add(value);
+            }
+            return settings;
+        }
+
+        // Calls onChange from a thread-pool thread whenever the file is written,
+        // replaced or deleted. Some editors fire several events for one save.
+        public static FileSystemWatcher Watch(string path, Action onChange)
+        {
+            FileSystemWatcher watcher = new FileSystemWatcher(Path.GetDirectoryName(path), Path.GetFileName(path));
+            watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime;
+            FileSystemEventHandler changed = delegate(object sender, FileSystemEventArgs e) { onChange(); };
+            watcher.Changed += changed;
+            watcher.Created += changed;
+            watcher.Deleted += changed;
+            watcher.Renamed += delegate(object sender, RenamedEventArgs e) { onChange(); };
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+
+        // Written to a temp file first, so a reader never sees half of it.
+        public static void Save(string path, Settings settings)
+        {
+            StringBuilder text = new StringBuilder();
+            text.AppendLine("# Discord Stream Mute settings. The watcher applies edits to this file within a second.");
+            text.AppendLine("# device = <playback device name>  As --list shows it: without the counter, such as \"2- \", that");
+            text.AppendLine("#                                  Windows adds to some names. * is any run of characters, ? is one.");
+            text.AppendLine("# app = <process name>             Without .exe.");
+            text.AppendLine("# Other lines are ignored. Picking devices in the program rewrites this file, which drops added comments.");
+            text.AppendLine();
+            foreach (string device in settings.Devices) text.AppendLine("device = " + device);
+            foreach (string app in settings.Apps) text.AppendLine("app = " + app);
+
+            // Every writer stages through the same .tmp, so the lock is taken
+            // here too, for a caller that saves without having read first.
+            SettingsLock.Enter();
+            try
+            {
+                string temp = path + ".tmp";
+                File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
+
+                // File.Replace leaves a moment where the file does not exist.
+                // This swaps it in one step, so the watcher never sees a gap.
+                // Windows refuses the swap while any program has settings.txt
+                // open, even just to read it, so a reader passing by is
+                // waited out for half a second.
+                int error = 0;
+                bool busy = true;
+                for (int attempt = 0; attempt < 20 && busy; attempt++)
+                {
+                    if (attempt > 0) Thread.Sleep(25);
+                    // 1 = MOVEFILE_REPLACE_EXISTING
+                    if (MoveFileEx(temp, path, 1)) return;
+                    error = Marshal.GetLastWin32Error();
+                    // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION
+                    busy = error == 5 || error == 32;
+                }
+
+                try { File.Delete(temp); } catch { }
+                throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")."
+                    + (busy ? " Another program may have the file open. Close it and try again." : ""));
+            }
+            finally { SettingsLock.Exit(); }
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool MoveFileEx(string from, string to, uint flags);
+    }
+
+    // The settings the watcher is running on. Refresh follows edits to the file
+    // and keeps the last good settings whenever the file cannot be used, which
+    // is the case halfway through a save and for an empty or deleted file.
+    internal sealed class LiveSettings
+    {
+        // No file has this length, and neither does a missing one (-1).
+        private const long NeverRead = -2;
+
+        public readonly string FilePath;
+        private readonly LogWriter log;
+        private DateTime stampTime;
+        private long stampLength;
+        private volatile bool dirty;
+        private string lastProblem;
+        private string lastIgnored = "";
+
+        public Settings Current { get; private set; }
+
+        public LiveSettings(string path, LogWriter log)
+        {
+            FilePath = path;
+            this.log = log;
+            ReadStamp(out stampTime, out stampLength);
+            try
+            {
+                Current = SettingsFile.Load(path);
+                NoteIgnored(Current);
+            }
+            catch (Exception ex)
+            {
+                Current = SettingsFile.Defaults();
+                // The stamp read above belongs to a file that was never
+                // applied. A lock that is let go does not change the stamp, so
+                // keeping it would leave the defaults in place until the next
+                // write. Forgetting it makes every pass try again.
+                stampLength = NeverRead;
+                lastProblem = ex.Message;
+                log("Settings not applied: " + ex.Message + " Using the built-in defaults until it is fixed.");
+            }
+        }
+
+        // Called when the file system reports a write, which a timestamp can miss.
+        public void MarkDirty()
+        {
+            dirty = true;
+        }
+
+        // True when the settings now differ from the ones before.
+        public bool Refresh()
+        {
+            DateTime time;
+            long length;
+            ReadStamp(out time, out length);
+            if (!dirty && time == stampTime && length == stampLength) return false;
+            dirty = false;
+
+            Settings fresh;
+            string problem;
+            if (!SettingsFile.TryRead(FilePath, out fresh, out problem))
+            {
+                // The stamp stays old, so every pass tries again until the file is good.
+                if (problem != lastProblem)
+                {
+                    lastProblem = problem;
+                    log("Settings not applied: " + problem + ". Keeping the last good settings.");
+                }
+                return false;
+            }
+
+            stampTime = time;
+            stampLength = length;
+            if (lastProblem != null)
+            {
+                lastProblem = null;
+                log(SettingsFile.FileName + " is readable again.");
+            }
+            NoteIgnored(fresh);
+            bool changed = !fresh.SameTargets(Current);
+            Current = fresh;
+            return changed;
+        }
+
+        private void NoteIgnored(Settings settings)
+        {
+            string ignored = string.Join(" / ", settings.Ignored.ToArray());
+            if (ignored == lastIgnored) return;
+            lastIgnored = ignored;
+            if (ignored.Length > 0) log("Ignored lines in " + SettingsFile.FileName + ": " + ignored);
+        }
+
+        private void ReadStamp(out DateTime time, out long length)
+        {
+            FileInfo info = new FileInfo(FilePath);
+            time = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            length = info.Exists ? info.Length : -1;
+        }
+    }
+}
