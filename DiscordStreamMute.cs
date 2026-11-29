@@ -72,6 +72,10 @@ namespace DiscordStreamMute
         private static readonly string StartupLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), Title + ".lnk");
         private static readonly string LogPath = Path.Combine(Path.GetDirectoryName(SelfPath), AppName + ".log");
 
+        // Kept in a field so the garbage collector cannot take it while the
+        // watcher loop runs.
+        private static FileSystemWatcher settingsWatcher;
+
         [MTAThread]
         private static int Main(string[] args)
         {
@@ -142,10 +146,22 @@ namespace DiscordStreamMute
             Mutex mutex = new Mutex(true, "Local\\" + AppName + ".Watcher", out owned);
             if (!owned) return; // a watcher is already running
 
-            Settings settings = SettingsFile.Load(SettingsFile.DefaultPath);
-            Log("Watcher started (pid " + GetCurrentProcessId() + "). " + Describe(settings));
+            LiveSettings live = new LiveSettings(SettingsFile.DefaultPath, Log);
+            Log("Watcher started (pid " + GetCurrentProcessId() + "). " + Describe(live.Current));
 
             AutoResetEvent signal = new AutoResetEvent(false);
+            try
+            {
+                settingsWatcher = SettingsFile.Watch(live.FilePath, delegate
+                {
+                    live.MarkDirty();
+                    signal.Set();
+                });
+            }
+            catch (Exception ex)
+            {
+                Log("Cannot watch " + SettingsFile.FileName + " (" + ex.Message + "). Edits apply within " + SafetyScanSeconds + " seconds instead.");
+            }
             SessionListener listener = new SessionListener(signal);
             Dictionary<string, Registration> registrations = new Dictionary<string, Registration>();
 
@@ -156,12 +172,22 @@ namespace DiscordStreamMute
 
             while (true)
             {
+                bool locked = PassLock.Enter(2000);
                 try
                 {
+                    // Looked at first on every pass, so a pass never runs on
+                    // settings older than the file.
+                    string passReason = reason;
+                    if (live.Refresh())
+                    {
+                        passReason = "settings changed";
+                        Log("Settings changed. " + Describe(live.Current));
+                    }
+                    Settings settings = live.Current;
                     Audio.SyncRegistrations(settings.Devices, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log);
                     foreach (SessionInfo s in Audio.Scan(settings, Audio.ActionMute))
                     {
-                        if (s.Changed) Log("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + reason + "]");
+                        if (s.Changed) Log("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
                     }
                     lastError = null;
                 }
@@ -172,6 +198,10 @@ namespace DiscordStreamMute
                         Log("Scan failed: " + ex.Message);
                         lastError = ex.Message;
                     }
+                }
+                finally
+                {
+                    if (locked) PassLock.Exit();
                 }
 
                 // Left alone, .NET lets the leftovers of every pass pile up for a
@@ -696,6 +726,21 @@ namespace DiscordStreamMute
             return settings;
         }
 
+        // Calls onChange from a thread-pool thread whenever the file is written,
+        // replaced or deleted. Some editors fire several events for one save.
+        public static FileSystemWatcher Watch(string path, Action onChange)
+        {
+            FileSystemWatcher watcher = new FileSystemWatcher(Path.GetDirectoryName(path), Path.GetFileName(path));
+            watcher.NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime;
+            FileSystemEventHandler changed = delegate(object sender, FileSystemEventArgs e) { onChange(); };
+            watcher.Changed += changed;
+            watcher.Created += changed;
+            watcher.Deleted += changed;
+            watcher.Renamed += delegate(object sender, RenamedEventArgs e) { onChange(); };
+            watcher.EnableRaisingEvents = true;
+            return watcher;
+        }
+
         // Written to a temp file first, so a reader never sees half of it.
         public static void Save(string path, Settings settings)
         {
@@ -713,6 +758,96 @@ namespace DiscordStreamMute
             File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
             if (File.Exists(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);
+        }
+    }
+
+    // The settings the watcher is running on. Refresh follows edits to the file
+    // and keeps the last good settings whenever the file cannot be used, which
+    // is the case halfway through a save and for an empty or deleted file.
+    internal sealed class LiveSettings
+    {
+        public readonly string FilePath;
+        private readonly LogWriter log;
+        private DateTime stampTime;
+        private long stampLength;
+        private volatile bool dirty;
+        private string lastProblem;
+        private string lastIgnored = "";
+
+        public Settings Current { get; private set; }
+
+        public LiveSettings(string path, LogWriter log)
+        {
+            FilePath = path;
+            this.log = log;
+            ReadStamp(out stampTime, out stampLength);
+            try
+            {
+                Current = SettingsFile.Load(path);
+                NoteIgnored(Current);
+            }
+            catch (Exception ex)
+            {
+                Current = SettingsFile.Defaults();
+                lastProblem = ex.Message;
+                log("Settings not applied: " + ex.Message + " Using the built-in defaults until it is fixed.");
+            }
+        }
+
+        // Called when the file system reports a write, which a timestamp can miss.
+        public void MarkDirty()
+        {
+            dirty = true;
+        }
+
+        // True when the settings now differ from the ones before.
+        public bool Refresh()
+        {
+            DateTime time;
+            long length;
+            ReadStamp(out time, out length);
+            if (!dirty && time == stampTime && length == stampLength) return false;
+            dirty = false;
+
+            Settings fresh;
+            string problem;
+            if (!SettingsFile.TryRead(FilePath, out fresh, out problem))
+            {
+                // The stamp stays old, so every pass tries again until the file is good.
+                if (problem != lastProblem)
+                {
+                    lastProblem = problem;
+                    log("Settings not applied: " + problem + ". Keeping the last good settings.");
+                }
+                return false;
+            }
+
+            stampTime = time;
+            stampLength = length;
+            if (lastProblem != null)
+            {
+                lastProblem = null;
+                log(SettingsFile.FileName + " is readable again.");
+            }
+            NoteIgnored(fresh);
+            bool changed = !fresh.SameTargets(Current);
+            Current = fresh;
+            return changed;
+        }
+
+        private void NoteIgnored(Settings settings)
+        {
+            string ignored = string.Join(" / ", settings.Ignored.ToArray());
+            if (ignored == lastIgnored) return;
+            lastIgnored = ignored;
+            if (ignored.Length > 0) log("Ignored lines in " + SettingsFile.FileName + ": " + ignored);
+        }
+
+        private void ReadStamp(out DateTime time, out long length)
+        {
+            FileInfo info = new FileInfo(FilePath);
+            time = info.Exists ? info.LastWriteTimeUtc : DateTime.MinValue;
+            length = info.Exists ? info.Length : -1;
         }
     }
 
