@@ -29,9 +29,9 @@ This tool applies the mute automatically.
 
 ## Install
 
-Download `DiscordStreamMute.exe` from the
-[releases page](https://github.com/AbanAlfaify/tools/releases) and double-click
-it.
+[Download DiscordStreamMute.exe](https://github.com/AbanAlfaify/discord-stream-mute/releases/latest/download/DiscordStreamMute.exe)
+and double-click it. Older versions are on the
+[releases page](https://github.com/AbanAlfaify/discord-stream-mute/releases).
 
 Windows SmartScreen shows "Windows protected your PC" because the exe is not
 signed. Click More info, then Run anyway.
@@ -91,6 +91,10 @@ This assumes Discord's own output device is Wave Link's `Voice chat` channel.
 If Discord is ever pointed straight at one of the target devices, for example
 the Arctis, the watcher mutes voice chat itself. Run `--stop` first in that
 case.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
 
 ## How it works
 

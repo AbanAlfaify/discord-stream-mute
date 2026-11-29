@@ -31,10 +31,10 @@ if ($Release) {
     if ((git rev-parse HEAD) -ne (git rev-parse '@{u}')) { throw 'Commit and push first' }
 
     $version = ((Get-Item $output).VersionInfo.FileVersion -split '\.')[0..2] -join '.'
-    gh release create "discord-stream-mute-v$version" $output `
-        --repo AbanAlfaify/tools `
+    gh release create "v$version" $output `
+        --repo AbanAlfaify/discord-stream-mute `
         --target (git rev-parse HEAD) `
         --title "Discord Stream Mute $version" `
-        --notes 'Download DiscordStreamMute.exe and double-click it to install. Setup and commands: https://github.com/AbanAlfaify/tools/tree/main/discord-stream-mute'
+        --notes 'Download DiscordStreamMute.exe and double-click it to install. Setup and commands: https://github.com/AbanAlfaify/discord-stream-mute#readme'
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed (exit code $LASTEXITCODE)" }
 }
