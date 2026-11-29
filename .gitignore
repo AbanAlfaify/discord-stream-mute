@@ -4,3 +4,7 @@
 
 # Runtime logs
 *.log
+
+# Runtime settings written next to the exe
+settings.txt
+settings.txt.tmp

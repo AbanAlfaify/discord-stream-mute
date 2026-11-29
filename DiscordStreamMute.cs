@@ -44,23 +44,7 @@ namespace DiscordStreamMute
 {
     internal static class Program
     {
-        // ---- Settings -------------------------------------------------------
-
-        // Playback devices to mute on. * and ? are wildcards. The "2- " in front
-        // of the Wave:XLR name is a Windows counter that can change, so the
-        // patterns skip over it.
-        //
-        // Every device here is optional. One that is unplugged or switched off
-        // is skipped, and picked up again within a few seconds of coming back.
-        private static string[] devicePatterns =
-        {
-            "*Elgato Wave:XLR (Elgato Virtual Audio)",
-            "Headphones (*Elgato Wave:XLR)",
-            "Headphones (*Arctis Nova Pro Wireless)"
-        };
-
-        // Process names to mute on those devices, without .exe.
-        private static string[] appPatterns = { "Discord" };
+        // ---- Tuning ---------------------------------------------------------
 
         // Fallback check in case Windows did not send a notification.
         private const int SafetyScanSeconds = 5;
@@ -83,15 +67,15 @@ namespace DiscordStreamMute
         private static readonly string InstalledExe = Path.Combine(InstallDir, AppName + ".exe");
         private static readonly string InstalledSource = Path.Combine(InstallDir, AppName + ".cs");
         private static readonly string InstalledLog = Path.Combine(InstallDir, AppName + ".log");
+        private static readonly string InstalledSettings = Path.Combine(InstallDir, SettingsFile.FileName);
         private static readonly string StartupLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), Title + ".lnk");
         private static readonly string LogPath = Path.Combine(Path.GetDirectoryName(SelfPath), AppName + ".log");
-
-        private static string extraArgs = "";
 
         [MTAThread]
         private static int Main(string[] args)
         {
             string mode = "install";
+            string pickTarget = null;
             List<string> devices = new List<string>();
             List<string> apps = new List<string>();
             for (int i = 0; i < args.Length; i++)
@@ -99,16 +83,14 @@ namespace DiscordStreamMute
                 string arg = args[i].ToLowerInvariant();
                 if (arg == "--device" && i + 1 < args.Length) devices.Add(args[++i]);
                 else if (arg == "--app" && i + 1 < args.Length) apps.Add(args[++i]);
+                else if ((arg == "--add-device" || arg == "--remove-device") && i + 1 < args.Length)
+                {
+                    mode = arg.Substring(2);
+                    pickTarget = args[++i];
+                }
                 else if (arg.StartsWith("--")) mode = arg.Substring(2);
                 else mode = "help";
             }
-
-            StringBuilder extra = new StringBuilder();
-            foreach (string d in devices) extra.Append(" --device \"" + d + "\"");
-            foreach (string a in apps) extra.Append(" --app \"" + a + "\"");
-            extraArgs = extra.ToString().Trim();
-            if (devices.Count > 0) devicePatterns = devices.ToArray();
-            if (apps.Count > 0) appPatterns = apps.ToArray();
 
             if (mode == "watch")
             {
@@ -122,20 +104,20 @@ namespace DiscordStreamMute
             {
                 switch (mode)
                 {
-                    case "list": ShowList(output); break;
-                    case "once": Act(output, Audio.ActionMute); break;
+                    case "list": ShowList(output, OneShot(devices, apps)); break;
+                    case "once": Act(output, OneShot(devices, apps), Audio.ActionMute); break;
                     case "unmute":
                         if (OtherInstances().Count > 0)
                         {
                             output.AppendLine("Warning: the watcher is running and will mute Discord again within seconds. Use --stop first.");
                         }
-                        Act(output, Audio.ActionUnmute);
+                        Act(output, OneShot(devices, apps), Audio.ActionUnmute);
                         break;
-                    case "status": ShowStatus(output); break;
+                    case "status": ShowStatus(output, OneShot(devices, apps)); break;
                     case "stop":
                         output.AppendLine("Stopped " + StopOthers() + " watcher(s). It starts again at the next login, or with --install.");
                         break;
-                    case "install": Install(output); break;
+                    case "install": Install(output, devices, apps); break;
                     case "uninstall": Uninstall(output); break;
                     default: ShowHelp(output); break;
                 }
@@ -157,7 +139,8 @@ namespace DiscordStreamMute
             Mutex mutex = new Mutex(true, "Local\\" + AppName + ".Watcher", out owned);
             if (!owned) return; // a watcher is already running
 
-            Log("Watcher started (pid " + GetCurrentProcessId() + "). Devices: " + string.Join(" | ", devicePatterns) + ". Apps: " + string.Join(", ", appPatterns) + ".");
+            Settings settings = SettingsFile.Load(SettingsFile.DefaultPath);
+            Log("Watcher started (pid " + GetCurrentProcessId() + "). " + Describe(settings));
 
             AutoResetEvent signal = new AutoResetEvent(false);
             SessionListener listener = new SessionListener(signal);
@@ -172,8 +155,8 @@ namespace DiscordStreamMute
             {
                 try
                 {
-                    Audio.SyncRegistrations(devicePatterns, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log);
-                    foreach (SessionInfo s in Audio.Scan(devicePatterns, appPatterns, Audio.ActionMute))
+                    Audio.SyncRegistrations(settings.Devices, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log);
+                    foreach (SessionInfo s in Audio.Scan(settings, Audio.ActionMute))
                     {
                         if (s.Changed) Log("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + reason + "]");
                     }
@@ -244,6 +227,20 @@ namespace DiscordStreamMute
             catch { }
         }
 
+        private static string Describe(Settings settings)
+        {
+            return "Devices: " + string.Join(" | ", settings.Devices.ToArray()) + ". Apps: " + string.Join(", ", settings.Apps.ToArray()) + ".";
+        }
+
+        // --device and --app replace the saved targets for this run only.
+        private static Settings OneShot(List<string> devices, List<string> apps)
+        {
+            Settings settings = SettingsFile.Load(SettingsFile.DefaultPath);
+            if (devices.Count > 0) settings.Devices = devices;
+            if (apps.Count > 0) settings.Apps = apps;
+            return settings;
+        }
+
         // ---- Command line modes ---------------------------------------------
 
         private static string FormatSession(SessionInfo s)
@@ -257,12 +254,12 @@ namespace DiscordStreamMute
             return byName != 0 ? byName : a.ProcessId.CompareTo(b.ProcessId);
         }
 
-        private static void ShowList(StringBuilder o)
+        private static void ShowList(StringBuilder o, Settings settings)
         {
-            List<SessionInfo> sessions = Audio.Scan(devicePatterns, appPatterns, Audio.ActionReport);
+            List<SessionInfo> sessions = Audio.Scan(settings, Audio.ActionReport);
             o.AppendLine("Playback devices and the apps on them. [x] marks what gets muted.");
             o.AppendLine();
-            foreach (DeviceInfo device in Audio.Devices(devicePatterns))
+            foreach (DeviceInfo device in Audio.Devices(settings.Devices))
             {
                 string id = device.Id;
                 o.AppendLine((device.Target ? "[x] " : "[ ] ") + device.Name);
@@ -277,22 +274,22 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void Act(StringBuilder o, int action)
+        private static void Act(StringBuilder o, Settings settings, int action)
         {
-            List<DeviceInfo> targets = Audio.Devices(devicePatterns).FindAll(delegate(DeviceInfo d) { return d.Target; });
+            List<DeviceInfo> targets = Audio.Devices(settings.Devices).FindAll(delegate(DeviceInfo d) { return d.Target; });
             if (targets.Count == 0)
             {
-                o.AppendLine("No playback device matches: " + string.Join(" | ", devicePatterns) + ". Use --list to see the device names.");
+                o.AppendLine("No playback device matches: " + string.Join(" | ", settings.Devices.ToArray()) + ". Use --list to see the device names.");
                 return;
             }
-            List<SessionInfo> hits = Audio.Scan(devicePatterns, appPatterns, action).FindAll(delegate(SessionInfo s) { return s.TargetApp; });
+            List<SessionInfo> hits = Audio.Scan(settings, action).FindAll(delegate(SessionInfo s) { return s.TargetApp; });
             hits.Sort(CompareSessions);
             foreach (DeviceInfo target in targets)
             {
                 string id = target.Id;
                 o.AppendLine(target.Name);
                 List<SessionInfo> mine = hits.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
-                if (mine.Count == 0) o.AppendLine("    no " + string.Join(" / ", appPatterns) + " session here right now");
+                if (mine.Count == 0) o.AppendLine("    no " + string.Join(" / ", settings.Apps.ToArray()) + " session here right now");
                 foreach (SessionInfo s in mine)
                 {
                     string note = "";
@@ -302,7 +299,7 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void ShowStatus(StringBuilder o)
+        private static void ShowStatus(StringBuilder o, Settings settings)
         {
             List<Process> watchers = OtherInstances();
             if (watchers.Count == 0) o.AppendLine("Watcher:      not running");
@@ -312,8 +309,9 @@ namespace DiscordStreamMute
                 o.AppendLine(string.Format("Watcher:      running (pid {0}, {1:0.0} MB in RAM, {2:0.0} MB private)", p.Id, p.WorkingSet64 / 1048576.0, p.PrivateMemorySize64 / 1048576.0));
             }
             o.AppendLine("Login entry:  " + (File.Exists(StartupLnk) ? StartupLnk : "not installed"));
+            o.AppendLine("Settings:     " + SettingsFile.DefaultPath);
             o.AppendLine();
-            Act(o, Audio.ActionReport);
+            Act(o, settings, Audio.ActionReport);
 
             string log = File.Exists(InstalledLog) ? InstalledLog : LogPath;
             if (File.Exists(log))
@@ -325,7 +323,7 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void Install(StringBuilder o)
+        private static void Install(StringBuilder o, List<string> devices, List<string> apps)
         {
             Directory.CreateDirectory(InstallDir);
             StopOthers();
@@ -337,7 +335,17 @@ namespace DiscordStreamMute
                 if (File.Exists(source)) File.Copy(source, InstalledSource, true);
             }
 
-            CreateShortcut(StartupLnk, InstalledExe, ("--watch " + extraArgs).Trim(), InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
+            // An install keeps the picks of the one before it. Only --device and
+            // --app change them.
+            Settings settings = SettingsFile.Load(InstalledSettings);
+            if (devices.Count > 0 || apps.Count > 0)
+            {
+                if (devices.Count > 0) settings.Devices = devices;
+                if (apps.Count > 0) settings.Apps = apps;
+                SettingsFile.Save(InstalledSettings, settings);
+            }
+
+            CreateShortcut(StartupLnk, InstalledExe, "--watch", InstallDir, "Keeps Discord muted on the Wave:XLR and Arctis playback devices");
 
             // Start it through the shortcut, exactly the way Windows does at login.
             string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
@@ -351,14 +359,14 @@ namespace DiscordStreamMute
                 if (running.Count > 0) started = running[0];
             }
 
-            List<DeviceInfo> present = Audio.Devices(devicePatterns);
+            List<DeviceInfo> present = Audio.Devices(settings.Devices);
             List<string> matched = new List<string>();
             foreach (DeviceInfo d in present)
             {
                 if (d.Target) matched.Add(d.Name);
             }
             List<string> missing = new List<string>();
-            foreach (string pattern in devicePatterns)
+            foreach (string pattern in settings.Devices)
             {
                 string single = pattern;
                 if (!present.Exists(delegate(DeviceInfo d) { return Audio.MatchesAny(new string[] { single }, d.Name); })) missing.Add(pattern);
@@ -391,7 +399,7 @@ namespace DiscordStreamMute
         {
             int stopped = StopOthers();
             if (File.Exists(StartupLnk)) File.Delete(StartupLnk);
-            foreach (string file in new string[] { InstalledLog, InstalledSource, InstalledExe })
+            foreach (string file in new string[] { InstalledLog, InstalledSettings, InstalledSource, InstalledExe })
             {
                 if (File.Exists(file) && !SamePath(file, SelfPath))
                 {
@@ -522,6 +530,153 @@ namespace DiscordStreamMute
     }
 
     // =========================================================================
+    // Settings
+    // =========================================================================
+
+    // What gets muted. Devices are wildcard patterns over playback device names
+    // (* is any run of characters, ? is one), apps are process names without .exe.
+    internal sealed class Settings
+    {
+        public List<string> Devices = new List<string>();
+        public List<string> Apps = new List<string>();
+
+        // Lines the parser did not understand. Reported, never saved back.
+        public List<string> Ignored = new List<string>();
+
+        public bool SameTargets(Settings other)
+        {
+            return SameList(Devices, other.Devices) && SameList(Apps, other.Apps);
+        }
+
+        private static bool SameList(List<string> a, List<string> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (!string.Equals(a[i], b[i], StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
+    }
+
+    // settings.txt: one "device = <pattern>" or "app = <name>" per line. Blank
+    // lines and lines starting with # are skipped. Any other line is ignored and
+    // listed in Settings.Ignored. Saving rewrites the whole file, so comments
+    // added by hand do not survive a pick or unpick.
+    internal static class SettingsFile
+    {
+        public const string FileName = "settings.txt";
+
+        // Next to the running exe, like the log: the installed copy keeps its
+        // settings in %LOCALAPPDATA%\DiscordStreamMute, a dev build in its own folder.
+        public static readonly string DefaultPath = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), FileName);
+
+        // The "2- " in front of the Wave:XLR name is a Windows counter that can
+        // change, so the patterns skip over it. Every device is optional: one
+        // that is unplugged or switched off is skipped, and picked up again
+        // within a few seconds of coming back.
+        public static Settings Defaults()
+        {
+            Settings settings = new Settings();
+            settings.Devices.Add("*Elgato Wave:XLR (Elgato Virtual Audio)");
+            settings.Devices.Add("Headphones (*Elgato Wave:XLR)");
+            settings.Devices.Add("Headphones (*Arctis Nova Pro Wireless)");
+            settings.Apps.Add("Discord");
+            return settings;
+        }
+
+        // A missing file is created from the defaults. A file that exists but
+        // cannot be used throws, so nothing is overwritten by mistake.
+        public static Settings Load(string path)
+        {
+            if (!File.Exists(path))
+            {
+                Settings seeded = Defaults();
+                Save(path, seeded);
+                return seeded;
+            }
+            Settings settings;
+            string problem;
+            if (!TryRead(path, out settings, out problem))
+            {
+                throw new InvalidOperationException(path + ": " + problem + ". Fix it, or delete it to restore the defaults.");
+            }
+            return settings;
+        }
+
+        // An empty file counts as a problem: an editor that truncates before it
+        // writes would otherwise look like "mute nothing". Saved files always
+        // start with comments, so a deliberate empty list is never zero bytes.
+        public static bool TryRead(string path, out Settings settings, out string problem)
+        {
+            settings = null;
+            string text;
+            try
+            {
+                // Shared, so an editor that still has the file open does not block this.
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    text = reader.ReadToEnd();
+                }
+            }
+            catch (FileNotFoundException) { problem = FileName + " does not exist"; return false; }
+            catch (DirectoryNotFoundException) { problem = FileName + " does not exist"; return false; }
+            catch (IOException ex) { problem = "cannot read " + FileName + " (" + ex.Message + ")"; return false; }
+            catch (UnauthorizedAccessException ex) { problem = "cannot read " + FileName + " (" + ex.Message + ")"; return false; }
+
+            if (text.Trim().Length == 0)
+            {
+                problem = FileName + " is empty";
+                return false;
+            }
+            settings = Parse(text);
+            problem = null;
+            return true;
+        }
+
+        private static Settings Parse(string text)
+        {
+            Settings settings = new Settings();
+            foreach (string raw in text.Split('\n'))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#') continue;
+
+                int equals = line.IndexOf('=');
+                string key = equals > 0 ? line.Substring(0, equals).Trim().ToLowerInvariant() : "";
+                string value = equals > 0 ? line.Substring(equals + 1).Trim() : "";
+                List<string> target = null;
+                if (key == "device") target = settings.Devices;
+                else if (key == "app") target = settings.Apps;
+
+                if (target == null || value.Length == 0) settings.Ignored.Add(line);
+                else if (!target.Exists(delegate(string existing) { return string.Equals(existing, value, StringComparison.OrdinalIgnoreCase); })) target.Add(value);
+            }
+            return settings;
+        }
+
+        // Written to a temp file first, so a reader never sees half of it.
+        public static void Save(string path, Settings settings)
+        {
+            StringBuilder text = new StringBuilder();
+            text.AppendLine("# Discord Stream Mute settings. The watcher applies edits to this file within a second.");
+            text.AppendLine("# device = <playback device name>  * is any run of characters, ? is one. Windows puts a");
+            text.AppendLine("#                                  counter such as \"2- \" in front of some names, so skip it with *.");
+            text.AppendLine("# app = <process name>             Without .exe.");
+            text.AppendLine("# Other lines are ignored. Picking devices in the program rewrites this file, which drops added comments.");
+            text.AppendLine();
+            foreach (string device in settings.Devices) text.AppendLine("device = " + device);
+            foreach (string app in settings.Apps) text.AppendLine("app = " + app);
+
+            string temp = path + ".tmp";
+            File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+    }
+
+    // =========================================================================
     // Windows Core Audio
     // =========================================================================
 
@@ -588,7 +743,7 @@ namespace DiscordStreamMute
         private delegate void DeviceVisitor(IMMDevice device, string id, string name);
 
         // Every active playback device, flagged when its name matches a pattern.
-        public static List<DeviceInfo> Devices(string[] devicePatterns)
+        public static List<DeviceInfo> Devices(IEnumerable<string> devicePatterns)
         {
             List<DeviceInfo> results = new List<DeviceInfo>();
             ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
@@ -604,21 +759,21 @@ namespace DiscordStreamMute
 
         // Report mode lists the sessions of every playback device. Mute and
         // unmute only look at matching devices and only touch matching apps.
-        public static List<SessionInfo> Scan(string[] devicePatterns, string[] appPatterns, int action)
+        public static List<SessionInfo> Scan(Settings settings, int action)
         {
             List<SessionInfo> results = new List<SessionInfo>();
             ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
             {
-                bool target = MatchesAny(devicePatterns, name);
+                bool target = MatchesAny(settings.Devices, name);
                 if (action != ActionReport && !target) return;
-                ScanDevice(device, id, name, target, appPatterns, action, results);
+                ScanDevice(device, id, name, target, settings.Apps, action, results);
             });
             return results;
         }
 
         // Makes sure we are listening on every matching device that exists
         // right now, and lets go of devices that disappeared or went stale.
-        public static void SyncRegistrations(string[] devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, TimeSpan renewAfter, LogWriter log)
+        public static void SyncRegistrations(IEnumerable<string> devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, TimeSpan renewAfter, LogWriter log)
         {
             List<string> present = new List<string>();
             DateTime now = DateTime.UtcNow;
@@ -719,7 +874,7 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void ScanDevice(IMMDevice device, string id, string name, bool target, string[] appPatterns, int action, List<SessionInfo> results)
+        private static void ScanDevice(IMMDevice device, string id, string name, bool target, IEnumerable<string> appPatterns, int action, List<SessionInfo> results)
         {
             Guid iid = typeof(IAudioSessionManager2).GUID;
             object activated;
@@ -828,7 +983,7 @@ namespace DiscordStreamMute
             finally { CloseHandle(process); }
         }
 
-        public static bool MatchesAny(string[] patterns, string value)
+        public static bool MatchesAny(IEnumerable<string> patterns, string value)
         {
             foreach (string pattern in patterns)
             {
