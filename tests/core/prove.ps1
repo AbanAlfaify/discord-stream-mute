@@ -236,20 +236,26 @@ function Scenario-Watcher([string]$device) {
     # A query must not start a scan. Windows sends no event when a session is unmuted from outside, so after
     # --unmute the probe stays unmuted until the next pass. Queries in between must not bring that pass forward.
     # The first unmute only finds the rhythm: once the safety scan has muted again, the next one is 5 s away.
-    Start-Sleep -Milliseconds 1600
-    $scans = Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]'
-    Run $exe @('--unmute') | Out-Null
-    Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]') -gt $scans } 7000 20 | Out-Null
-    Run $exe @('--unmute') | Out-Null
-    $muted = Log-Count $dir 'Muted DsmAudioProbe'
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $answers = 0
-    while ($clock.ElapsedMilliseconds -lt 2500) { if ((Tests $dir @('send', 'query', '20')) -eq 'Muting') { $answers += 20 } }
-    $stateAfterQueries = Probe-State $dir
-    $mutedAfterQueries = Log-Count $dir 'Muted DsmAudioProbe'
-    $ms = Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe') -gt $muted } 7000 20
-    $line = Log-Lines $dir | Where-Object { $_ -match 'Muted DsmAudioProbe' } | Select-Object -Last 1
-    Check 'queries do not start a pass' ($stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') "$answers queries answered in 2.5 s, probe still $stateAfterQueries; then: $line"
+    # Any app that opens audio on the probe's device meanwhile starts a pass of its own, logged as a session
+    # event, which mutes the probe too. A try that sees one proves nothing either way and is made again.
+    for ($try = 1; $try -le 3; $try++) {
+        Start-Sleep -Milliseconds 1600
+        $scans = Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]'
+        Run $exe @('--unmute') | Out-Null
+        Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]') -gt $scans } 7000 20 | Out-Null
+        Run $exe @('--unmute') | Out-Null
+        $muted = Log-Count $dir 'Muted DsmAudioProbe'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $answers = 0
+        while ($clock.ElapsedMilliseconds -lt 2500) { if ((Tests $dir @('send', 'query', '20')) -eq 'Muting') { $answers += 20 } }
+        $stateAfterQueries = Probe-State $dir
+        $mutedAfterQueries = Log-Count $dir 'Muted DsmAudioProbe'
+        $ms = Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe') -gt $muted } 7000 20
+        $since = @(Log-Lines $dir | Where-Object { $_ -match 'Muted DsmAudioProbe' } | Select-Object -Skip $muted)
+        $line = $since | Select-Object -First 1
+        if (-not ($since | Where-Object { $_ -match '\[session event\]' })) { break }
+    }
+    Check 'queries do not start a pass' ($stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') "try $try of 3: $answers queries answered in 2.5 s, probe still $stateAfterQueries; then: $line"
 
     $out = Run $exe @('--pause')
     Check '--pause unmutes the probe' ((First-Line $out) -match '^Paused' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
