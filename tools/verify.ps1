@@ -6,9 +6,9 @@
 #   .\tools\verify.ps1 -Memory -Record    The same, then write the result as the new baseline.
 #   -Unit, -Shots, -Live                  Not built yet.
 #
-# The watcher mutex is machine-wide until the core unit scopes it per copy, so -Memory refuses to run while any
-# DiscordStreamMute process is running. Stop the installed watcher first with its own exe and --stop, and
-# start it again afterwards.
+# -Memory runs beside the installed watcher: the copy in the scratch folder has its own watcher mutex, locks
+# and settings.txt. It listens on the same devices as the baseline did, and its settings name DsmAudioProbe
+# (tools\AudioProbe.cs), a silent stand-in, so it never changes Discord's mute state.
 param(
     [switch]$Unit,
     [switch]$Shots,
@@ -49,21 +49,24 @@ function Format-Mb([double]$value) {
 function Test-Memory {
     $exePath = (Resolve-Path -LiteralPath $Exe).Path
 
-    $running = @(Get-Process -Name DiscordStreamMute -ErrorAction SilentlyContinue)
-    if ($running.Count -gt 0) {
-        throw "A DiscordStreamMute process is running (pid $($running.Id -join ', ')). Its watcher mutex is machine-wide, so a second watcher would exit at once. Stop it first."
-    }
-
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $folder | Out-Null
     $copy = Join-Path $folder 'DiscordStreamMute.exe'
     Copy-Item -LiteralPath $exePath -Destination $copy
 
     # Written here so every build is measured on the same devices, whatever its built-in defaults are.
-    $lines = @($Devices | ForEach-Object { "device = $_" }) + 'app = Discord'
+    $lines = @($Devices | ForEach-Object { "device = $_" }) + 'app = DsmAudioProbe'
     [IO.File]::WriteAllText((Join-Path $folder 'settings.txt'), (($lines -join "`n") + "`n"))
 
-    $watcher = Start-Process -FilePath $copy -ArgumentList '--watch' -WorkingDirectory $folder -PassThru
+    # The probe plays silence on the default playback device. When that is one of the devices, the watcher
+    # has a real session to keep muted, as the baseline had Discord's.
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    $probeExe = Join-Path $folder 'DsmAudioProbe.exe'
+    $built = & $csc /nologo /target:exe /platform:x64 "/out:$probeExe" (Join-Path $PSScriptRoot 'AudioProbe.cs') 2>&1
+    if ($LASTEXITCODE -ne 0) { $built | Out-Host; throw 'DsmAudioProbe.exe did not build' }
+    $probe = Start-Process -FilePath $probeExe -WindowStyle Hidden -PassThru
+
+    $watcher = Start-Process -FilePath $copy -ArgumentList '--watch' -WorkingDirectory $folder -WindowStyle Hidden -PassThru
     try {
         Start-Sleep -Seconds $WarmupSeconds
         if ($watcher.HasExited) { throw "The watcher exited during the warmup (exit code $($watcher.ExitCode))." }
@@ -87,9 +90,24 @@ function Test-Memory {
         }
         $cpuSeconds = ($watcher.TotalProcessorTime - $cpuStart).TotalSeconds
         $modules = @($watcher.Modules | ForEach-Object { $_.ModuleName })
+        $muted = ([regex]::Matches([IO.File]::ReadAllText($log), 'Muted DsmAudioProbe')).Count
+
+        # Not gated: what one pause costs. Showing the tray icon loads the shell's libraries.
+        $phases = foreach ($phase in @(@('--pause', 'paused, tray icon up'), @('--resume', 'muting again after the pause'))) {
+            & $copy $phase[0] | Out-Null
+            Start-Sleep -Seconds 10
+            $watcher.Refresh()
+            "{0}: working set {1} MB, private {2} MB" -f $phase[1], (Format-Mb (Mb $watcher.WorkingSet64)), (Format-Mb (Mb $watcher.PrivateMemorySize64))
+        }
+        $modulesAfterPause = @($watcher.Modules | ForEach-Object { $_.ModuleName })
     }
     finally {
-        if (-not $watcher.HasExited) { $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null }
+        if (-not $watcher.HasExited) { & $copy --stop | Out-Null }
+        if (-not $watcher.WaitForExit(3000)) { $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null }
+        if (-not $probe.HasExited) { $probe.Kill(); $probe.WaitForExit(3000) | Out-Null }
+        Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
+            if ((Get-ItemProperty $_.PSPath).ExecutablePath -eq $copy) { Remove-Item -LiteralPath $_.PSPath -Recurse -Force }
+        }
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
     }
 
@@ -104,13 +122,14 @@ function Test-Memory {
         private_mb_max        = Format-Mb (Mb (($pv | Measure-Object -Maximum).Maximum))
     }
 
-    $forbidden = @($modules | Where-Object { $_ -like 'System.Windows.Forms*' -or $_ -like 'System.Drawing*' })
+    $forbidden = @(@($modules) + @($modulesAfterPause) | Where-Object { $_ -like 'System.Windows.Forms*' -or $_ -like 'System.Drawing*' } | Select-Object -Unique)
 
     Write-Host "State: idle and muting. $($samples.Count) samples, every $IntervalSeconds s, after $WarmupSeconds s of warmup."
-    Write-Host "Devices listened on: $listening. Watcher CPU over the sampling window: $([Math]::Round($cpuSeconds, 2)) s."
+    Write-Host "Devices listened on: $listening. Probe sessions muted: $muted. Watcher CPU over the sampling window: $([Math]::Round($cpuSeconds, 2)) s."
     Write-Host "Working set MB, min / median / max: $($result.working_set_mb_min) / $($result.working_set_mb_median) / $($result.working_set_mb_max)"
     Write-Host "Private MB,     min / median / max: $($result.private_mb_min) / $($result.private_mb_median) / $($result.private_mb_max)"
-    Write-Host "Modules loaded: $($modules.Count). WinForms or System.Drawing among them: $($forbidden.Count)"
+    Write-Host "Modules loaded: $($modules.Count), after a pause $($modulesAfterPause.Count). WinForms or System.Drawing among them: $($forbidden.Count)"
+    $phases | ForEach-Object { Write-Host "Then $_" }
 
     if ($forbidden.Count -gt 0) { Fail "the watcher loaded $($forbidden -join ', ')" }
 

@@ -4,19 +4,103 @@ using System.Reflection;
 
 namespace DiscordStreamMute
 {
-    internal static partial class Program
+    internal static class App
     {
-        private const string AppName = "DiscordStreamMute";
-        private const string Title = "Discord Stream Mute";
-        internal const string Description = "Keeps Discord muted on the playback devices you pick";
+        public const string Name = "DiscordStreamMute";
+        public const string Title = "Discord Stream Mute";
+        public const string Description = "Keeps Discord muted on the playback devices you pick";
+    }
 
-        private static readonly string SelfPath = Assembly.GetExecutingAssembly().Location;
-        private static readonly string InstallDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName);
-        private static readonly string InstalledExe = Path.Combine(InstallDir, AppName + ".exe");
-        private static readonly string InstalledSource = Path.Combine(InstallDir, AppName + ".cs");
-        private static readonly string InstalledLog = Path.Combine(InstallDir, AppName + ".log");
-        private static readonly string InstalledSettings = Path.Combine(InstallDir, SettingsFile.FileName);
-        private static readonly string StartupLnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), Title + ".lnk");
-        private static readonly string LogPath = Path.Combine(Path.GetDirectoryName(SelfPath), AppName + ".log");
+    // One copy of the program: the folder its exe sits in, with settings.txt
+    // and the log beside it, and every name Windows knows it by. Two copies
+    // share none of these, so a copy in a build or test folder runs its own
+    // watcher beside the installed one and cannot stop it or edit its picks.
+    internal sealed class Instance
+    {
+        private static readonly string InstalledDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), App.Name);
+
+        public static readonly Instance Installed = Of(InstalledDir);
+
+        // The running exe, under the name it has now: a download may be
+        // called "DiscordStreamMute (1).exe".
+        public static readonly Instance Self = At(Assembly.GetExecutingAssembly().Location);
+
+        public readonly string Dir;
+        public readonly string ExePath;
+        public readonly string SettingsPath;
+        public readonly string LogPath;
+
+        // Empty for the installed copy, so it shares the watcher mutex of a
+        // version 1.1 watcher and an upgrade sees it. A dot and eight hex
+        // digits from the folder's path for every other copy.
+        public readonly string Scope;
+
+        public readonly string WatcherMutex;
+        public readonly string WindowMutex;
+        public readonly string WindowShowEvent;
+        public readonly string ControlClass;
+        public readonly SettingsLock SettingsLock;
+        public readonly PassLock PassLock;
+
+        public readonly string StartupLink;
+        public readonly string StartMenuLink;
+
+        // Under HKEY_CURRENT_USER. Windows flags a startup entry here when it
+        // is turned off in Task Manager or Settings.
+        public readonly string StartupApprovedKey;
+
+        public bool IsInstalled
+        {
+            get { return Scope.Length == 0; }
+        }
+
+        public static Instance Of(string dir)
+        {
+            return At(Path.Combine(dir, App.Name + ".exe"));
+        }
+
+        private static Instance At(string exePath)
+        {
+            return new Instance(
+                exePath,
+                Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder");
+        }
+
+        // Of covers every copy on a real PC. The setup tests call this to keep
+        // the shortcuts and the startup flag out of the real Startup folder,
+        // Start menu and registry key.
+        internal Instance(string exePath, string startupFolder, string programsFolder, string startupApprovedKey)
+        {
+            ExePath = Path.GetFullPath(exePath);
+            Dir = Path.GetDirectoryName(ExePath);
+            SettingsPath = Path.Combine(Dir, SettingsFile.FileName);
+            LogPath = Path.Combine(Dir, App.Name + ".log");
+            Scope = string.Equals(Dir, InstalledDir, StringComparison.OrdinalIgnoreCase) ? "" : "." + Hash(Dir.ToLowerInvariant());
+
+            string name = "Local\\" + App.Name;
+            WatcherMutex = name + ".Watcher" + Scope;
+            WindowMutex = name + ".Window" + Scope;
+            WindowShowEvent = name + ".Window.Show" + Scope;
+            ControlClass = App.Name + ".Control" + Scope;
+            SettingsLock = new SettingsLock(name + ".Settings" + Scope);
+            PassLock = new PassLock(name + ".Pass" + Scope);
+
+            StartupLink = Path.Combine(startupFolder, App.Title + Scope + ".lnk");
+            StartMenuLink = Path.Combine(programsFolder, App.Title + Scope + ".lnk");
+            StartupApprovedKey = startupApprovedKey;
+        }
+
+        // FNV-1a, 32 bits. string.GetHashCode differs between runs and builds.
+        private static string Hash(string text)
+        {
+            uint hash = 2166136261;
+            foreach (char c in text)
+            {
+                hash = unchecked((hash ^ c) * 16777619);
+            }
+            return hash.ToString("x8");
+        }
     }
 }

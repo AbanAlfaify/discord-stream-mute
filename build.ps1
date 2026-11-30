@@ -32,7 +32,11 @@ finally {
 }
 'Gate passed: src\core compiles against System.dll alone'
 
-& $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$output" "/recurse:$source\*.cs"
+# The watcher's tray icons, embedded under their file names. tools\make-icons.ps1 draws them.
+$resources = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'assets') -Filter 'tray-*.ico' |
+    ForEach-Object { "/resource:$($_.FullName),$($_.Name)" }
+
+& $csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$output" $resources "/recurse:$source\*.cs"
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed (csc exit code $LASTEXITCODE)"
 }

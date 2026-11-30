@@ -54,17 +54,24 @@ with `| Out-Host`.
 
 | Command | What it does |
 |---|---|
-| `DiscordStreamMute.exe` | Install (copy to `%LOCALAPPDATA%\DiscordStreamMute`, run at every login, start now). Same as double-clicking. |
+| `DiscordStreamMute.exe` | Open the window. From a copy that is not installed, install it first (copy to `%LOCALAPPDATA%\DiscordStreamMute`, run at every login, start now). Same as double-clicking. |
+| `--install` | Install or upgrade without opening the window, and print what was set up. |
+| `--window` | Open the window of this copy without installing it. |
 | `--watch` | Run the watcher. This is what the login entry does. |
-| `--install` | Same as no option. |
-| `--status` | Watcher, login entry, current mute state, recent log. |
+| `--status` | Whether the watcher is muting, paused, not working, not responding or not running, then the login entry, current mute state and recent log. |
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
 | `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. A pattern must be written exactly as it is saved. |
+| `--pause` | Unmute Discord on the picked devices and stop muting until `--resume` or the next sign-in. A tray icon shows while it is paused. |
+| `--resume` | Mute again after `--pause`. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. |
-| `--unmute` | Unmute Discord on the target devices. Use `--stop` first. |
-| `--uninstall` | Stop the watcher, unmute Discord on the picked devices, and remove the login entry and the installed files. |
+| `--unmute` | Unmute Discord on the target devices. Use `--pause` or `--stop` first. |
+| `--uninstall` | Stop the watcher, unmute Discord on the picked devices, and remove the login entry, the Start menu entry and the installed files. |
+
+Every command acts on the copy it is run from: that copy's `settings.txt` and
+its own watcher. Only `--install` and `--uninstall` reach for the installed
+copy. A copy that is not installed says so after each command.
 
 Check on the installed copy:
 

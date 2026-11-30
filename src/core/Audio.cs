@@ -20,7 +20,7 @@ namespace DiscordStreamMute
         public bool VoiceChat;
 
         // The saved entries that cover this device: its own name, or patterns
-        // written by hand in settings.txt.
+        // saved in settings.txt.
         public List<string> CoveredBy = new List<string>();
 
         public bool Picked
@@ -192,6 +192,13 @@ namespace DiscordStreamMute
             }
         }
 
+        // Stops listening everywhere, for a pause.
+        public static void DropRegistrations(Dictionary<string, Registration> registrations, IAudioSessionNotification listener)
+        {
+            foreach (Registration registration in registrations.Values) Drop(registration, listener);
+            registrations.Clear();
+        }
+
         private static void Drop(Registration registration, IAudioSessionNotification listener)
         {
             try { registration.Manager.UnregisterSessionNotification(listener); } catch { }
@@ -277,8 +284,10 @@ namespace DiscordStreamMute
                             Guid context = Guid.Empty;
                             if (action == ActionMute && !muted)
                             {
-                                info.Changed = volume.SetMute(true, ref context) == 0;
-                                if (info.Changed) muted = true;
+                                // Read back, so a mute that Windows accepted
+                                // and did not apply is seen: the watcher
+                                // counts a pass that leaves one as failed.
+                                info.Changed = volume.SetMute(true, ref context) == 0 && volume.GetMute(out muted) == 0 && muted;
                             }
                             else if (action == ActionUnmute && muted)
                             {

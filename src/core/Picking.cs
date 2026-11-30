@@ -15,8 +15,9 @@ namespace DiscordStreamMute
         // Its saved entries were removed.
         Unpicked,
 
-        // It is still picked: a pattern in settings.txt that also covers other
-        // connected devices was left in place.
+        // It is still picked: a saved pattern that also covers another
+        // connected device was left in place. For a device that is not
+        // connected nothing was removed at all, so its row stays in the list.
         StillCovered,
 
         // Nothing saved covers it. Nothing changed.
@@ -37,18 +38,22 @@ namespace DiscordStreamMute
         // After a pick: the rows the entry covers.
         public List<DeviceInfo> Devices = new List<DeviceInfo>();
 
-        // Sessions that were muted on a device just unpicked and are unmuted now.
+        // Sessions that were muted on what was just unpicked and are unmuted now.
         public List<SessionInfo> Unmuted = new List<SessionInfo>();
 
-        // After an unpick: the watcher was stuck in a pass that began on the
-        // old settings, so it may still mute the device once more. Nothing
-        // unmutes it again after that.
+        // After an unpick that had something to unmute: the watcher was stuck
+        // in a pass that began on the old settings, so it may mute there once
+        // more. It reads the new settings on its next pass and leaves the
+        // device alone from then on, but nothing unmutes it again.
         public bool WatcherBusy;
     }
 
     // Everything a device picker UI calls. All of it does COM and file work,
-    // so call it off the UI thread: a few milliseconds as a rule, and up to
-    // UnpickWaitMs for an unpick that meets a stuck watcher.
+    // so call it off the UI thread. A call takes a few milliseconds as a
+    // rule. It waits up to SettingsLock.WaitMs while another command holds
+    // settings.txt, which is milliseconds too except during an uninstall, and
+    // an unpick that has something to unmute waits up to UnpickWaitMs more
+    // for a watcher that is stuck in a pass.
     internal static class DevicePicker
     {
         public const int UnpickWaitMs = 15000;
@@ -80,14 +85,15 @@ namespace DiscordStreamMute
                 row.CoveredBy = settings.Devices.FindAll(delegate(string entry) { return Audio.Matches(entry, name); });
                 rows.Add(row);
             }
+            int connected = rows.Count;
             foreach (string entry in settings.Devices)
             {
                 string saved = entry;
-                if (rows.Exists(delegate(DeviceInfo present) { return present.CoveredBy.Contains(saved); })) continue;
+                if (rows.FindIndex(0, connected, delegate(DeviceInfo present) { return present.CoveredBy.Contains(saved); }) >= 0) continue;
                 DeviceInfo row = new DeviceInfo();
                 row.Name = saved;
                 row.VoiceChat = IsVoiceChat(saved);
-                row.CoveredBy.Add(saved);
+                row.CoveredBy = settings.Devices.FindAll(delegate(string other) { return Covers(other, saved); });
                 rows.Add(row);
             }
             return rows;
@@ -99,86 +105,94 @@ namespace DiscordStreamMute
         // unpicking it removes only the saved entry with that exact text.
         public static PickResult SetPicked(string nameOrPattern, bool picked)
         {
-            SettingsLock.Enter();
-            try
-            {
-                string path = SettingsFile.DefaultPath;
-                Settings settings = SettingsFile.Load(path);
-                string text = Audio.CleanName(nameOrPattern);
-                return picked ? Pick(path, settings, text) : Unpick(path, settings, text);
-            }
-            finally { SettingsLock.Exit(); }
+            string text = Audio.CleanName(nameOrPattern);
+            return picked ? Pick(Instance.Self, text) : Unpick(Instance.Self, text);
         }
 
-        private static PickResult Pick(string path, Settings settings, string text)
+        private static PickResult Pick(Instance instance, string text)
         {
             PickResult result = new PickResult();
-            result.CoveredBy = settings.Devices.FindAll(delegate(string entry) { return Covers(entry, text); });
-            result.Outcome = PickOutcome.AlreadyPicked;
-            if (result.CoveredBy.Count == 0)
+            Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
             {
+                result.CoveredBy = settings.Devices.FindAll(delegate(string entry) { return Covers(entry, text); });
+                result.Outcome = PickOutcome.AlreadyPicked;
+                if (result.CoveredBy.Count > 0) return;
                 settings.Devices.Add(text);
-                SettingsFile.Save(path, settings);
                 result.Outcome = PickOutcome.Picked;
                 result.Entries.Add(text);
                 result.CoveredBy.Add(text);
-            }
-            result.Devices = List(settings).FindAll(delegate(DeviceInfo row) { return Audio.Matches(text, row.Name); });
+            });
+            result.Devices = List(saved).FindAll(delegate(DeviceInfo row) { return Audio.Matches(text, row.Name); });
             return result;
         }
 
         // Unpicking also unmutes the apps on the device once. The file is
-        // saved first, then the apps are unmuted, with the watcher held between
-        // passes: no pass can mute again from the old settings. A pass that
-        // is still running after UnpickWaitMs is not waited for any longer,
-        // and the result says so.
-        private static PickResult Unpick(string path, Settings settings, string text)
+        // saved first and its lock let go. Only then, and only when a
+        // connected device lost its pick, the watcher is held between passes
+        // for the unmute: a pass that began on the old settings has finished
+        // by then, and every later one reads the new file. A pass that is
+        // still running after UnpickWaitMs is not waited for any longer, and
+        // the result says so.
+        private static PickResult Unpick(Instance instance, string text)
         {
             PickResult result = new PickResult();
-            List<DeviceInfo> before = List(settings);
-            foreach (string entry in settings.Devices)
+            List<DeviceInfo> lostPick = new List<DeviceInfo>();
+            Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
             {
-                if (!Covers(entry, text)) continue;
-                string pattern = entry;
-                // One row must not switch off its neighbours: a pattern that
-                // also covers another connected device stays, and the caller
-                // is told which one.
-                bool shared = !HasWildcard(text) && HasWildcard(pattern) && before.Exists(delegate(DeviceInfo other)
+                List<DeviceInfo> before = List(settings);
+                foreach (string entry in settings.Devices)
                 {
-                    return other.Connected && other.CoveredBy.Contains(pattern) && !string.Equals(other.Name, text, StringComparison.OrdinalIgnoreCase);
-                });
-                (shared ? result.CoveredBy : result.Entries).Add(entry);
-            }
-            if (result.Entries.Count == 0)
-            {
-                result.Outcome = result.CoveredBy.Count > 0 ? PickOutcome.StillCovered : PickOutcome.NotPicked;
-                return result;
-            }
-            result.Outcome = result.CoveredBy.Count > 0 ? PickOutcome.StillCovered : PickOutcome.Unpicked;
-            settings.Devices.RemoveAll(delegate(string entry) { return result.Entries.Contains(entry); });
+                    if (!Covers(entry, text)) continue;
+                    string pattern = entry;
+                    // One row must not switch off its neighbours: a pattern that
+                    // also covers another connected device stays, and the caller
+                    // is told which one.
+                    bool shared = !HasWildcard(text) && HasWildcard(pattern) && before.Exists(delegate(DeviceInfo other)
+                    {
+                        return other.Connected && other.CoveredBy.Contains(pattern) && !string.Equals(other.Name, text, StringComparison.OrdinalIgnoreCase);
+                    });
+                    (shared ? result.CoveredBy : result.Entries).Add(entry);
+                }
+                // A device that is not connected is listed only through its
+                // own saved entry. Removing that while a pattern still covers
+                // the device would drop its row and leave it picked.
+                bool connected = before.Exists(delegate(DeviceInfo row) { return row.Connected && string.Equals(row.Name, text, StringComparison.OrdinalIgnoreCase); });
+                if (result.CoveredBy.Count > 0 && !connected) result.Entries.Clear();
 
-            List<string> unpickedIds = new List<string>();
-            foreach (DeviceInfo device in before)
-            {
-                if (device.Connected && device.Picked && !Audio.MatchesAny(settings.Devices, device.Name)) unpickedIds.Add(device.Id);
-            }
+                if (result.CoveredBy.Count > 0) result.Outcome = PickOutcome.StillCovered;
+                else result.Outcome = result.Entries.Count > 0 ? PickOutcome.Unpicked : PickOutcome.NotPicked;
+                settings.Devices.RemoveAll(delegate(string entry) { return result.Entries.Contains(entry); });
 
-            bool locked = PassLock.Enter(UnpickWaitMs);
+                foreach (DeviceInfo device in before)
+                {
+                    if (device.Connected && device.Picked && !Audio.MatchesAny(settings.Devices, device.Name)) lostPick.Add(device);
+                }
+            });
+            if (lostPick.Count == 0) return result;
+
+            bool locked = instance.PassLock.Enter(UnpickWaitMs);
             result.WatcherBusy = !locked;
             try
             {
-                SettingsFile.Save(path, settings);
-                if (unpickedIds.Count > 0)
+                // Read again: another command may have picked a device back
+                // since the save, and that one must stay muted.
+                Settings now;
+                string problem;
+                if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
+                List<string> ids = new List<string>();
+                foreach (DeviceInfo device in lostPick)
                 {
-                    foreach (SessionInfo s in Audio.UnmuteOn(unpickedIds, settings.Apps))
-                    {
-                        if (s.Changed) result.Unmuted.Add(s);
-                    }
+                    if (!Audio.MatchesAny(now.Devices, device.Name)) ids.Add(device.Id);
+                }
+                if (ids.Count == 0) return result;
+                foreach (SessionInfo s in Audio.UnmuteOn(ids, now.Apps))
+                {
+                    if (s.Changed) result.Unmuted.Add(s);
                 }
             }
             finally
             {
-                if (locked) PassLock.Exit();
+                if (locked) instance.PassLock.Exit();
             }
             return result;
         }
@@ -196,29 +210,91 @@ namespace DiscordStreamMute
         }
     }
 
-    // settings.txt has several writers, each in its own process: picks, an
-    // install, and whichever one creates the file. Each holds this from
-    // reading the file to saving it, so none of them overwrites another's
-    // change.
+    // The apps to mute, as the window's "Apps to mute" line edits them.
+    internal static class AppPicker
+    {
+        // Adds or removes a process name, with or without ".exe". Removing
+        // one unmutes that app once on the picked devices, the way an unpick
+        // does. The result uses Picked, AlreadyPicked, Unpicked and NotPicked.
+        public static PickResult SetPicked(string name, bool picked)
+        {
+            Instance instance = Instance.Self;
+            string app = (name ?? "").Trim();
+            if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app.Substring(0, app.Length - 4).Trim();
+            if (app.Length == 0) throw new InvalidOperationException("An app needs a name: its process name, such as Discord.");
+
+            PickResult result = new PickResult();
+            Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
+            {
+                int at = settings.Apps.FindIndex(delegate(string existing) { return string.Equals(existing, app, StringComparison.OrdinalIgnoreCase); });
+                if (picked)
+                {
+                    result.Outcome = at >= 0 ? PickOutcome.AlreadyPicked : PickOutcome.Picked;
+                    if (at < 0) settings.Apps.Add(app);
+                }
+                else
+                {
+                    result.Outcome = at >= 0 ? PickOutcome.Unpicked : PickOutcome.NotPicked;
+                    if (at >= 0) settings.Apps.RemoveAt(at);
+                }
+                if (result.Outcome == PickOutcome.Picked || result.Outcome == PickOutcome.Unpicked) result.Entries.Add(app);
+            });
+            if (result.Outcome != PickOutcome.Unpicked || saved.Devices.Count == 0) return result;
+
+            bool locked = instance.PassLock.Enter(DevicePicker.UnpickWaitMs);
+            result.WatcherBusy = !locked;
+            try
+            {
+                Settings now;
+                string problem;
+                if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
+                if (Audio.MatchesAny(now.Apps, app)) return result;
+                Settings only = new Settings();
+                only.Devices = now.Devices;
+                only.Apps.Add(app);
+                foreach (SessionInfo s in Audio.Scan(only, Audio.ActionUnmute))
+                {
+                    if (s.Changed) result.Unmuted.Add(s);
+                }
+            }
+            finally
+            {
+                if (locked) instance.PassLock.Exit();
+            }
+            return result;
+        }
+    }
+
+    // settings.txt has several writers, each in its own process: picks in the
+    // window and on the command line, an install, and whichever one creates
+    // the file. Each holds this from reading the file to saving it (see
+    // SettingsFile.Update), so none of them overwrites another's change.
     //
     // It is a second lock, not PassLock, because the two fail differently. A
     // watcher that cannot get PassLock runs its pass anyway, since it must
     // never stop muting. A writer that cannot get this one gives up, since it
-    // must never save over a change it has not read. Sharing one lock would
-    // also make every pick wait for a slow pass.
+    // must never save over a change it has not read.
     //
-    // Order: this lock first, PassLock inside it. A watcher pass holds only
-    // PassLock and only reads settings.txt, so no path takes them the other
-    // way round.
-    internal static class SettingsLock
+    // The two are never held together: a writer lets go of this one before it
+    // waits for PassLock, so a watcher stuck in a pass delays one unmute and
+    // never another command's save.
+    internal sealed class SettingsLock
     {
-        // Longer than an unpick can hold it while it waits for the watcher.
-        private const int WaitMs = DevicePicker.UnpickWaitMs + 15000;
+        // Every holder is done in milliseconds but an uninstall, which stops
+        // the watcher and unmutes while it holds this.
+        public const int WaitMs = 15000;
 
-        private static readonly Mutex mutex = new Mutex(false, "Local\\DiscordStreamMute.Settings");
+        private readonly string name;
+        private Mutex mutex;
 
-        public static void Enter()
+        public SettingsLock(string name)
         {
+            this.name = name;
+        }
+
+        public void Enter()
+        {
+            if (mutex == null) mutex = new Mutex(false, name);
             try
             {
                 if (!mutex.WaitOne(WaitMs)) throw new TimeoutException("Another Discord Stream Mute command is still changing " + SettingsFile.FileName + ". Try again.");
@@ -228,26 +304,33 @@ namespace DiscordStreamMute
             catch (AbandonedMutexException) { }
         }
 
-        public static void Exit()
+        public void Exit()
         {
             mutex.ReleaseMutex();
         }
     }
 
-    // The watcher holds this for the length of one pass, and an unpick holds it
-    // while it saves and unmutes. A pass that started on the old settings has
-    // finished by the time the unmute runs.
-    internal static class PassLock
+    // The watcher holds this for the length of one pass and for a pause, and
+    // an unpick holds it while it unmutes. A pass that started on the old
+    // settings has finished by the time the unmute runs.
+    internal sealed class PassLock
     {
-        private static readonly Mutex mutex = new Mutex(false, "Local\\DiscordStreamMute.Pass");
+        private readonly string name;
+        private Mutex mutex;
 
-        public static bool Enter(int timeoutMs)
+        public PassLock(string name)
         {
+            this.name = name;
+        }
+
+        public bool Enter(int timeoutMs)
+        {
+            if (mutex == null) mutex = new Mutex(false, name);
             try { return mutex.WaitOne(timeoutMs); }
             catch (AbandonedMutexException) { return true; }
         }
 
-        public static void Exit()
+        public void Exit()
         {
             mutex.ReleaseMutex();
         }
