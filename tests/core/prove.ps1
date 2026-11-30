@@ -311,7 +311,7 @@ function Scenario-Watcher([string]$device) {
     Check 'queries do not start a pass' (-not $disturbed -and $stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') $said
 
     $out = Run $exe @('--pause')
-    Check '--pause unmutes the probe, and says the watcher mutes nothing until --resume' ((First-Line $out) -match '^Paused\. The watcher mutes nothing until --resume' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
+    Check '--pause unmutes the probe, says the watcher mutes nothing until --resume, and that --status shows the picked devices' ((First-Line $out) -match '^Paused\. The watcher mutes nothing until --resume.* --status shows what is muted on the picked devices\.$' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
     Check '--status says paused, and that the watcher mutes nothing' ((First-Line (Run $exe @('--status'))) -match 'running, paused: mutes nothing until --resume') (First-Line (Run $exe @('--status')))
     $ms = Wait-Until { (Log-Count $dir 'Tray icon shown \(paused\)') -gt 0 } 3000
     Check 'the tray icon is added while paused' ($ms -ge 0 -and (Tray-Entry $exe)) ("log: " + (Log-Lines $dir | Where-Object { $_ -match 'Tray icon' } | Select-Object -Last 1) + "; Windows lists the icon: " + (Tray-Entry $exe))

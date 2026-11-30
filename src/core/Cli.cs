@@ -366,7 +366,7 @@ namespace DiscordStreamMute
             switch (status)
             {
                 case WatcherStatus.Paused:
-                    o.AppendLine("Paused. The watcher mutes nothing until --resume, or until it starts again at the next sign-in. --status shows what is muted now.");
+                    o.AppendLine("Paused. The watcher mutes nothing until --resume, or until it starts again at the next sign-in. --status shows what is muted on the picked devices.");
                     return 0;
                 case WatcherStatus.Muting:
                     o.AppendLine("Muting. Discord stays muted on the picked devices.");
