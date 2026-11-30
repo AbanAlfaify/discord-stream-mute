@@ -47,6 +47,7 @@ $ErrorActionPreference = 'Stop'
 $baselinePath = Join-Path $PSScriptRoot 'baseline-memory.txt'
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $failed = $false
+. (Join-Path $PSScriptRoot 'TrayEntries.ps1')
 
 function Fail([string]$message) {
     Write-Host "FAIL: $message"
@@ -75,20 +76,8 @@ function Build-Probe([string]$folder, [string]$name = 'DsmAudioProbe') {
     return $probeExe
 }
 
-# Explorer writes a tray icon's entry back some time after it was removed, when the scratch folder is gone.
-# Entries of scratch copies whose exe no longer exists are swept at the start and the end of a run.
-function Remove-StaleTrayEntries {
-    $scratch = Join-Path ([IO.Path]::GetTempPath()) 'DiscordStreamMute.'
-    Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
-        $path = (Get-ItemProperty $_.PSPath).ExecutablePath
-        if ($path -and $path.StartsWith($scratch, [StringComparison]::OrdinalIgnoreCase) -and $path -match '\\DiscordStreamMute\.(verify|live)\.' -and -not (Test-Path -LiteralPath $path)) {
-            Remove-Item -LiteralPath $_.PSPath -Recurse -Force
-        }
-    }
-}
-
 function Test-Memory {
-    Remove-StaleTrayEntries
+    Remove-StaleTrayEntries | Out-Null
     $exePath = (Resolve-Path -LiteralPath $Exe).Path
 
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N'))
@@ -149,7 +138,7 @@ function Test-Memory {
         if (-not $watcher.WaitForExit(3000)) { $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null }
         if (-not $probe.HasExited) { $probe.Kill(); $probe.WaitForExit(3000) | Out-Null }
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-StaleTrayEntries
+        Remove-StaleTrayEntries | Out-Null
     }
 
     $ws = $samples | ForEach-Object { $_.WorkingSet }
@@ -256,7 +245,7 @@ function Test-Soak([string]$testsExe) {
 function Test-Live {
     $driver = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\DiscordStreamMute.Live.exe')).Path
     $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-    Remove-StaleTrayEntries
+    Remove-StaleTrayEntries | Out-Null
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.live.' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $folder | Out-Null
     try {
@@ -279,7 +268,7 @@ function Test-Live {
         }
         Start-Sleep -Milliseconds 300
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-StaleTrayEntries
+        Remove-StaleTrayEntries | Out-Null
     }
 }
 

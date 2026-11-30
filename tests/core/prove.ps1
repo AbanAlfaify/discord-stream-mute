@@ -28,6 +28,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $repo 'tools\TrayEntries.ps1')
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $root = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.prove.' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -641,6 +642,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $outsideReader 'settings.txt'), "app = DsmNothingHere`n")
     $outsideBefore = Outside-State
     Write-Host "Scratch folder: $root"
+    Write-Host "Removed $(@(Remove-StaleTrayEntries).Count) tray entries that earlier runs left behind."
     Write-Host "Before: $(Describe-Outside $outsideBefore)"
 
     $probe = Start-Probe
@@ -684,6 +686,7 @@ finally {
     else {
         Start-Sleep -Milliseconds 500
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-StaleTrayEntries | Out-Null
     }
 }
 
