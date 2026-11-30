@@ -38,10 +38,11 @@ namespace DiscordStreamMute
             OnAccent = Hex(0xFFFFFF), Warning = Hex(0xA04E0C), Focus = Hex(0x3D82D6), CloseHover = Hex(0xC42B1C)
         };
 
-        // The text input's placeholder: the text color at 66 percent over the field.
+        // The text input's placeholder. C-System gives #9C9891 on the dark
+        // field, which is the text color at 60 percent; light uses the same mix.
         public Color Placeholder
         {
-            get { return Blend(Text, Field, 0.66); }
+            get { return IsDark && !HighContrast ? Hex(0x9C9891) : Blend(Text, Field, 0.6); }
         }
 
         // AppsUseLightTheme from the registry, or a set built from SystemColors

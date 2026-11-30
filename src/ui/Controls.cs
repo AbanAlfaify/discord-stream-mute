@@ -1384,6 +1384,8 @@ namespace DiscordStreamMute
             foreach (ActionButton b in new[] { Primary, Secondary, Quiet })
             {
                 if (b.Parent != this) continue;
+                // A quiet button that leads the row lines its label up with the text above.
+                if (x == inset && b.Kind == ButtonKind.Quiet) x -= m.Px(b.Pad);
                 b.PlaceFace(x, y);
                 x += b.Preferred.Width - 2 * inset + m.Px(8);
             }
