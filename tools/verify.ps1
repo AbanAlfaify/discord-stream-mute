@@ -9,7 +9,12 @@
 #                                         capture each with PrintWindow into -ShotsDir, check that the client corners
 #                                         and caption are the Ground token and that no row moves when one is clicked,
 #                                         then drive one window through MSAA (tab order, Space, the fold, names).
-#   -Live                                 Not built yet.
+#   .\tools\verify.ps1 -Live              Run the built exe end to end from a scratch copy: its real watcher and its
+#                                         real window, with a silent probe in Discord's place. The window is driven
+#                                         through MSAA and posted messages (tests\live\LiveDriver.cs): tick and untick,
+#                                         pause and resume, add and remove an app, a killed, a hung and a failing
+#                                         watcher, and closing the window. It never shows on screen or takes focus,
+#                                         and the run fails if it did.
 #
 # -Memory runs beside the installed watcher: the copy in the scratch folder has its own watcher mutex, locks
 # and settings.txt. It listens on the same devices as the baseline did, and its settings name DsmAudioProbe
@@ -30,6 +35,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $baselinePath = Join-Path $PSScriptRoot 'baseline-memory.txt'
+$csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $failed = $false
 
 function Fail([string]$message) {
@@ -52,6 +58,13 @@ function Format-Mb([double]$value) {
     return $value.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function Build-Probe([string]$folder) {
+    $probeExe = Join-Path $folder 'DsmAudioProbe.exe'
+    $built = & $csc /nologo /target:exe /platform:x64 "/out:$probeExe" (Join-Path $PSScriptRoot 'AudioProbe.cs') 2>&1
+    if ($LASTEXITCODE -ne 0) { $built | Out-Host; throw 'DsmAudioProbe.exe did not build' }
+    return $probeExe
+}
+
 function Test-Memory {
     $exePath = (Resolve-Path -LiteralPath $Exe).Path
 
@@ -66,11 +79,7 @@ function Test-Memory {
 
     # The probe plays silence on the default playback device. When that is one of the devices, the watcher
     # has a real session to keep muted, as the baseline had Discord's.
-    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $probeExe = Join-Path $folder 'DsmAudioProbe.exe'
-    $built = & $csc /nologo /target:exe /platform:x64 "/out:$probeExe" (Join-Path $PSScriptRoot 'AudioProbe.cs') 2>&1
-    if ($LASTEXITCODE -ne 0) { $built | Out-Host; throw 'DsmAudioProbe.exe did not build' }
-    $probe = Start-Process -FilePath $probeExe -WindowStyle Hidden -PassThru
+    $probe = Start-Process -FilePath (Build-Probe $folder) -WindowStyle Hidden -PassThru
 
     $watcher = Start-Process -FilePath $copy -ArgumentList '--watch' -WorkingDirectory $folder -WindowStyle Hidden -PassThru
     try {
@@ -204,14 +213,47 @@ function Test-Shots([string]$testsExe) {
     }
 }
 
+# The scratch copy gets the test build of the core beside it, DsmCoreTests.exe, built as tests\core\prove.ps1
+# builds it. Run as the copy's watcher, it is the only watcher whose passes can be made to fail.
+function Test-Live {
+    $driver = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\DiscordStreamMute.Live.exe')).Path
+    $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.live.' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $folder | Out-Null
+    try {
+        Copy-Item -LiteralPath (Resolve-Path -LiteralPath $Exe).Path -Destination (Join-Path $folder 'DiscordStreamMute.exe')
+        Build-Probe $folder | Out-Null
+        $resources = Get-ChildItem -LiteralPath (Join-Path $repo 'assets') -Filter 'tray-*.ico' | ForEach-Object { "/resource:$($_.FullName),$($_.Name)" }
+        $built = & $csc /nologo /noconfig /r:System.dll /target:winexe /platform:x64 /optimize+ /main:DiscordStreamMute.CoreTestProgram "/out:$folder\DsmCoreTests.exe" $resources "/recurse:$repo\src\core\*.cs" "$repo\tests\core\CoreTestProgram.cs" 2>&1
+        if ($LASTEXITCODE -ne 0) { $built | Out-Host; throw 'DsmCoreTests.exe did not build' }
+
+        & $driver $folder | Out-Host
+        if ($LASTEXITCODE -ne 0) { Fail "the live run failed (exit code $LASTEXITCODE)" }
+    }
+    finally {
+        # Only what runs from this run's own folder, which no other run shares. Never by name: every other
+        # copy on this PC is called DiscordStreamMute.exe too.
+        $left = @(Get-Process | Where-Object { $_.Path -like "$folder\*" })
+        if ($left.Count -gt 0) {
+            $left | Stop-Process -Force
+            Fail "$($left.Count) process(es) of the scratch copy outlived the run (pid $($left.Id -join ', ')); stopped them"
+        }
+        Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
+            if ((Get-ItemProperty $_.PSPath).ExecutablePath -like "$folder\*") { Remove-Item -LiteralPath $_.PSPath -Recurse -Force }
+        }
+        Start-Sleep -Milliseconds 300
+        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 if (-not ($Unit -or $Shots -or $Live -or $Memory)) {
-    Write-Host 'Pick a check: -Unit, -Shots or -Memory (-Live is not built yet).'
+    Write-Host 'Pick a check: -Unit, -Shots, -Live or -Memory.'
     exit 2
 }
-if ($Live) { Fail '-Live is not built yet' }
-if ($Unit -or $Shots) { $testsExe = Build-Tests }
+if ($Unit -or $Shots -or $Live) { $testsExe = Build-Tests }
 if ($Unit) { Test-Unit $testsExe }
 if ($Shots) { Test-Shots $testsExe }
+if ($Live) { Test-Live }
 if ($Memory) { Test-Memory }
 
 if ($failed) { exit 1 }

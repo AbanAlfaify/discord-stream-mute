@@ -3,8 +3,10 @@
 #   .\build.ps1            Build only.
 #   .\build.ps1 -Install   Build, then install it to run at every login and start it.
 #   .\build.ps1 -Release   Build, then publish the exe as a GitHub release. Commit and push first.
-#   .\build.ps1 -Test      Build, then DiscordStreamMute.Tests.exe from the same sources plus tests\,
-#                          entered at tests\ui\TestProgram.cs, so no test mode ships in the exe.
+#   .\build.ps1 -Test      Build, then the two test exes from the same sources plus tests\, so no test
+#                          mode ships in the exe: DiscordStreamMute.Tests.exe, entered at
+#                          tests\ui\TestProgram.cs, and DiscordStreamMute.Live.exe, entered at
+#                          tests\live\LiveDriver.cs. tools\verify.ps1 runs them.
 #
 # The watcher is src\core plus src\Program.cs and must stay small, so src\core is
 # compiled alone first, against System.dll only. A WinForms or System.Drawing
@@ -55,6 +57,13 @@ if ($Test) {
         throw "Test build failed (csc exit code $LASTEXITCODE)"
     }
     "Built $tests"
+
+    $live = Join-Path $PSScriptRoot 'DiscordStreamMute.Live.exe'
+    & $csc /nologo /target:exe /platform:x64 @win32 "/out:$live" /main:DiscordStreamMute.Tests.LiveDriver "/recurse:$source\*.cs" $resources "/recurse:$PSScriptRoot\tests\ui\*.cs" "/recurse:$PSScriptRoot\tests\live\*.cs"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Live driver build failed (csc exit code $LASTEXITCODE)"
+    }
+    "Built $live"
 }
 
 if ($Install) {
