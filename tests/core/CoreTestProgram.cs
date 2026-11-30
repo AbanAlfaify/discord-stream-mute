@@ -2,6 +2,8 @@
 // src\core and this file. It reaches the parts of the core that the product
 // exe only reaches on a real install or by hand: setup against scratch
 // folders, the control messages, the tray's callback, a forced failing pass.
+// Built as a windowed program, so it never opens a console window. What it
+// prints reaches a pipe or a file: run it as "DsmCoreTests.exe ... | Out-Host".
 //
 // Copied beside a DiscordStreamMute.exe, it acts on that copy, because a
 // copy is its folder.

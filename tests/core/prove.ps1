@@ -3,6 +3,7 @@
 #   .\tests\core\prove.ps1                    Every scenario.
 #   .\tests\core\prove.ps1 -Only Watcher      One or more of: Watcher, Tray, Setup, Locks.
 #   .\tests\core\prove.ps1 -Keep              Leave the scratch folder in place afterwards.
+#   .\tests\core\prove.ps1 -OnScreen          Also the checks that show something. Ask whoever is at the PC first.
 #
 # Nothing here touches Discord or the installed copy. Every copy runs from a fresh folder under %TEMP%, so it
 # has its own watcher, locks and settings.txt, and its settings name only DsmAudioProbe, a silent stand-in that
@@ -10,12 +11,17 @@
 # Startup folder or Start menu. The one setup case that would leave Discord's own devices in a settings.txt
 # installs a stand-in watcher that cannot mute. The installed copy's --status is compared before and after.
 #
-# The Tray scenario opens the watcher's real tray menu on screen for a few seconds at a time.
+# A run shows nothing on screen: every process starts hidden, no command prints into a message box, and the
+# tray icon is up only for the seconds a check needs, in the hidden part of the notification area. -OnScreen
+# adds what cannot be checked that way: it opens the watcher's real tray menu a few times, for up to 15 s,
+# clicks the icon, which opens the window once that exists, and kills a paused watcher, which leaves its icon
+# behind until the mouse passes over it.
 param(
     [ValidateSet('Watcher', 'Tray', 'Setup', 'Locks')]
     [string[]]$Only = @('Watcher', 'Tray', 'Setup', 'Locks'),
     [string]$Exe = (Join-Path $PSScriptRoot '..\..\DiscordStreamMute.exe'),
-    [switch]$Keep
+    [switch]$Keep,
+    [switch]$OnScreen
 )
 
 $ErrorActionPreference = 'Stop'
@@ -226,10 +232,6 @@ function Scenario-Watcher([string]$device) {
     Run $exe @('--pause') | Out-Null
     Check '--pause twice is one pause' ((Log-Count $dir '  Paused\.') -eq 1) "'Paused.' lines in the log: $(Log-Count $dir '  Paused\.')"
 
-    Tests $dir @('tray', 'click') | Out-Null
-    $ms = Wait-Until { (Log-Count $dir 'Asked to open the window') -gt 0 } 4000
-    Check 'a click on the icon starts this copy with --window' ($ms -ge 0) (Log-Lines $dir | Where-Object { $_ -match 'Asked to open' } | Select-Object -Last 1)
-
     $out = Run $exe @('--resume')
     $state = Probe-State $dir
     $ms = Wait-Until { (Log-Count $dir 'Tray icon removed') -gt 0 } 3000
@@ -266,7 +268,7 @@ function Scenario-Watcher([string]$device) {
 }
 
 function Scenario-Tray([string]$device) {
-    Write-Host "`n== Tray: the failing mode and the menu, on a watcher whose passes are logged =="
+    Write-Host "`n== Tray: queries and the failing mode, on a watcher whose passes are logged =="
     $dir = New-Copy 'tray' @("device = $device", 'app = DsmAudioProbe')
     $exe = Join-Path $dir 'DiscordStreamMute.exe'
     $flag = Join-Path $dir 'fail-passes'
@@ -283,10 +285,37 @@ function Scenario-Tray([string]$device) {
     Check 'three failed passes in a row turn it to not working, with the icon' ($ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Failing') ((Log-Lines $dir | Where-Object { $_ -match 'Not working|Tray icon shown' } | Select-Object -Last 2) -join ' / ')
     Check '--status says not working' ((First-Line (Run $exe @('--status'))) -match 'not working') (First-Line (Run $exe @('--status')))
 
+    Remove-Item -LiteralPath $flag
+    $answer = Tests $dir @('recover', 'Audio')
+    $removed = Wait-Until { (Log-Count $dir 'Tray icon removed') -gt 0 } 2000
+    Check 'Try again on failing audio scans at once, and the icon goes' ($answer -eq 'Muting' -and $removed -ge 0) "answer $answer; $((Log-Lines $dir | Where-Object { $_ -match 'Pass \[asked\]|Muting works|Tray icon removed' } | Select-Object -Last 3) -join ' / ')"
+
+    Tests $dir @('send', 'pause') | Out-Null
+    $paused = Probe-State $dir
+    Tests $dir @('send', 'quit') | Out-Null
+    $exited = $watcher.WaitForExit(4000)
+    $tail = (Log-Lines $dir | Select-Object -Last 2) -join ' / '
+    $watcher = Start-Watcher $dir
+    $ms = Wait-Until { (Probe-State $dir) -eq 'muted' } 4000
+    Check 'a pause ends with the watcher: quit takes the icon along, and the next start is muting' ($paused -eq 'NOT muted' -and $exited -and $tail -match 'Tray icon removed.*Watcher stopped' -and $ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Muting') "paused: probe $paused; $tail; restarted: muted after $ms ms"
+    Run $exe @('--stop') | Out-Null
+}
+
+# Everything that cannot be checked without showing something: the tray menu is a real popup, a click on the
+# icon opens the window, and a watcher that is ended by force while paused leaves its icon behind until the
+# mouse passes over it.
+function Scenario-OnScreen([string]$device) {
+    Write-Host "`n== On screen: the tray menu, a click on the icon, a watcher killed while paused =="
+    $dir = New-Copy 'onscreen' @("device = $device", 'app = DsmAudioProbe')
+    $exe = Join-Path $dir 'DiscordStreamMute.exe'
+    $flag = Join-Path $dir 'fail-passes'
+    $watcher = Start-Watcher $dir 'DsmCoreTests.exe' 'watch'
+
+    New-Item -ItemType File -Path $flag | Out-Null
+    Wait-Until { (Tests $dir @('send', 'query')) -eq 'Failing' } 20000 200 | Out-Null
     Tests $dir @('tray', 'menu', '300', '300') | Out-Null
     $ms = Wait-Until { Menu-Open $watcher.Id } 3000
-    $shot = Join-Path $root 'menu-not-working.png'
-    Menu-Shot $watcher.Id $shot | Out-Null
+    Menu-Shot $watcher.Id (Join-Path $root 'menu-not-working.png') | Out-Null
     $before = Log-Count $dir 'Pass \['
     Start-Sleep -Seconds 11
     $during = @(Log-Lines $dir | Where-Object { $_ -match 'Pass \[' } | Select-Object -Skip $before)
@@ -298,12 +327,6 @@ function Scenario-Tray([string]$device) {
     $closed = Wait-Until { -not (Menu-Open $watcher.Id) } 2000
     $removed = Wait-Until { (Log-Count $dir 'Tray icon removed') -gt 0 } 2000
     Check 'one good pass under the open menu ends not working, closes the menu and removes the icon' ($ms -ge 0 -and $closed -ge 0 -and $removed -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Muting') ((Log-Lines $dir | Select-Object -Last 2) -join ' / ')
-
-    New-Item -ItemType File -Path $flag | Out-Null
-    Wait-Until { (Tests $dir @('send', 'query')) -eq 'Failing' } 20000 200 | Out-Null
-    Remove-Item -LiteralPath $flag
-    $answer = Tests $dir @('recover', 'Audio')
-    Check 'Try again on failing audio scans at once' ($answer -eq 'Muting') "answer $answer; $((Log-Lines $dir | Where-Object { $_ -match 'Pass \[asked\]' } | Select-Object -Last 1))"
 
     Tests $dir @('send', 'pause') | Out-Null
     Tests $dir @('tray', 'menu', '300', '300') | Out-Null
@@ -334,11 +357,15 @@ function Scenario-Tray([string]$device) {
     $watcher = Start-Watcher $dir
     Wait-Until { (Tests $dir @('send', 'query')) -eq 'Muting' } 4000 | Out-Null
     Tests $dir @('send', 'pause') | Out-Null
+    Tests $dir @('tray', 'click') | Out-Null
+    $ms = Wait-Until { @(Get-Process | Where-Object { $_.Path -eq $exe -and $_.Id -ne $watcher.Id }).Count -gt 0 -or (Log-Count $dir 'Asked to open the window') -gt 0 } 4000 20
+    Check 'a click on the icon starts this copy with --window' ($ms -ge 0)
+
     $paused = Probe-State $dir
     $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null
     $watcher = Start-Watcher $dir
     $ms = Wait-Until { (Probe-State $dir) -eq 'muted' } 4000
-    Check 'a pause dies with the watcher: the next start is muting' ($paused -eq 'NOT muted' -and $ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Muting') "paused: probe $paused; killed; restarted: muted after $ms ms"
+    Check 'a watcher killed while paused: the next start is muting' ($paused -eq 'NOT muted' -and $ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Muting') "paused: probe $paused; killed; restarted: muted after $ms ms"
     Run $exe @('--stop') | Out-Null
 }
 
@@ -434,7 +461,7 @@ function Scenario-Locks([string[]]$connected) {
     $jobs = @()
     foreach ($command in $commands) {
         $out = Join-Path $dir ("out-" + $jobs.Count + ".txt")
-        $process = Start-Process -FilePath $exe -ArgumentList $command -RedirectStandardOutput $out -PassThru
+        $process = Start-Process -FilePath $exe -ArgumentList $command -RedirectStandardOutput $out -WindowStyle Hidden -PassThru
         # Without a handle taken now, PowerShell cannot read the exit code later.
         $null = $process.Handle
         $jobs += [pscustomobject]@{ Name = $command; Out = $out; Process = $process }
@@ -459,7 +486,7 @@ function Scenario-Locks([string[]]$connected) {
 New-Item -ItemType Directory -Path $bin | Out-Null
 try {
     $resources = Get-ChildItem -LiteralPath (Join-Path $repo 'assets') -Filter 'tray-*.ico' | ForEach-Object { "/resource:$($_.FullName),$($_.Name)" }
-    $log = & $csc /nologo /noconfig /r:System.dll /target:exe /platform:x64 /optimize+ /main:DiscordStreamMute.CoreTestProgram "/out:$bin\DsmCoreTests.exe" $resources "/recurse:$repo\src\core\*.cs" "$repo\tests\core\CoreTestProgram.cs" 2>&1
+    $log = & $csc /nologo /noconfig /r:System.dll /target:winexe /platform:x64 /optimize+ /main:DiscordStreamMute.CoreTestProgram "/out:$bin\DsmCoreTests.exe" $resources "/recurse:$repo\src\core\*.cs" "$repo\tests\core\CoreTestProgram.cs" 2>&1
     if ($LASTEXITCODE -ne 0) { $log | Out-Host; throw 'DsmCoreTests.exe did not build' }
     $log = & $csc /nologo /target:exe /platform:x64 "/out:$bin\DsmAudioProbe.exe" "$repo\tools\AudioProbe.cs" 2>&1
     if ($LASTEXITCODE -ne 0) { $log | Out-Host; throw 'DsmAudioProbe.exe did not build' }
@@ -484,6 +511,8 @@ try {
 
     if ($Only -contains 'Watcher') { Scenario-Watcher $device | Out-Null }
     if ($Only -contains 'Tray') { Scenario-Tray $device }
+    if ($OnScreen) { Scenario-OnScreen $device }
+    else { Write-Host "`nSKIP  the tray menu, a click on the icon and a watcher killed while paused: they show on screen (-OnScreen)" }
     if ($Only -contains 'Setup') { Scenario-Setup $device $observer }
     if ($Only -contains 'Locks') { Scenario-Locks @($connected | Where-Object { $_ -ne $device } | Select-Object -First 3) }
 
