@@ -229,9 +229,22 @@ function Test-Unit([string]$testsExe) {
 }
 
 # Two runs that sweep stale tray entries at the same moment, as two test runs on one PC may, must both
-# finish: an entry the other run removed first is skipped. Under a scratch key, never Explorer's own.
+# finish: an entry the other run removed first is skipped. Under a scratch key, never Explorer's own, named
+# after this run's process. A run that was killed leaves its key behind, so the keys of runs whose process
+# is gone are removed first. A key named before keys carried a process id has no owner to look for.
 function Test-SweepRace {
-    $key = 'HKCU:\Software\DiscordStreamMute.Tests\sweep.' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $tests = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DiscordStreamMute.Tests')
+    if ($tests) {
+        $names = $tests.GetSubKeyNames()
+        $tests.Close()
+        foreach ($name in $names) {
+            if ($name -notmatch '^sweep\.') { continue }
+            if ($name -match '^sweep\.(\d+)\.' -and (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue)) { continue }
+            [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\DiscordStreamMute.Tests\$name", $false)
+            Write-Host "Removed HKCU\Software\DiscordStreamMute.Tests\$name, which a stopped run left behind."
+        }
+    }
+    $key = "HKCU:\Software\DiscordStreamMute.Tests\sweep.$PID." + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $gone = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N') + '\gone.exe')
     $count = 1500
     $created = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($key.Substring(6))
