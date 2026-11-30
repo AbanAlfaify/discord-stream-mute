@@ -135,8 +135,10 @@ namespace DiscordStreamMute
             windowClass.lpszClassName = instance.ControlClass;
             if (Win32.RegisterClassEx(ref windowClass) == 0) throw new System.ComponentModel.Win32Exception();
 
-            // 0x80 = WS_EX_TOOLWINDOW, 0x80000000 = WS_POPUP. Never shown.
-            window = Win32.CreateWindowEx(0x80, instance.ControlClass, App.Title, 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, module, IntPtr.Zero);
+            // 0x80 = WS_EX_TOOLWINDOW, 0x80000000 = WS_POPUP. Never shown. Its
+            // title is not the real window's, so nothing that looks for
+            // that one by title finds this.
+            window = Win32.CreateWindowEx(0x80, instance.ControlClass, App.Title + " watcher", 0x80000000, 0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, module, IntPtr.Zero);
             if (window == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
             Tray = new Tray(instance, window);
         }
