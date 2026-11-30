@@ -309,6 +309,10 @@ namespace DiscordStreamMute.Tests
             WindowView v = Show("settings-unreadable");
             Status(v, "Not working", "The settings file cannot be used.",
                 "Line 3 of settings.txt is not a setting: \"devcie = Headphones (Arctis Nova Pro Wireless)\".", null, null, "Open log");
+            Status(Show("settings-missing"), "Not working", "The settings file cannot be used.",
+                "settings.txt does not exist. Put it back, or pick a device to start a new one with nothing else picked.", null, null, "Open log");
+            Status(Show("not-ended"), "Not working", "Discord Stream Mute is not responding.",
+                "It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.", null, null, "Open log");
         }
 
         private static void StillCovered()

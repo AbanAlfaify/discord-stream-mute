@@ -28,7 +28,8 @@ namespace DiscordStreamMute.Tests
         public static readonly string[] Fixtures =
         {
             "first-run", "on", "not-connected", "none-connected", "voice-chat", "paused",
-            "not-running", "not-responding", "audio-failing", "audio-failing-at-open", "settings-unreadable", "still-covered", "several-apps"
+            "not-running", "not-responding", "not-ended", "audio-failing", "audio-failing-at-open", "settings-unreadable", "settings-missing",
+            "still-covered", "several-apps"
         };
 
         public readonly Snapshot Model = new Snapshot();
@@ -145,10 +146,17 @@ namespace DiscordStreamMute.Tests
                 case "paused": s.Watcher = WatcherStatus.Paused; break;
                 case "not-running": s.Watcher = WatcherStatus.NotRunning; break;
                 case "not-responding": s.Watcher = WatcherStatus.NotResponding; break;
+                // Try again could not end it, as with a watcher started as administrator.
+                case "not-ended":
+                    s.Watcher = WatcherStatus.NotResponding;
+                    s.CommandProblem = new CommandProblem();
+                    s.CommandProblem.Kind = CommandProblemKind.NotEnded;
+                    break;
                 // C-States' Not working: the window was already open when the service stopped.
                 case "audio-failing": world.AudioFailsAtRead = 2; break;
                 case "audio-failing-at-open": s.AudioProblem = AudioFailure; break;
                 case "settings-unreadable": s.SettingsProblem = "Line 3 of settings.txt is not a setting: \"devcie = Headphones (Arctis Nova Pro Wireless)\"."; break;
+                case "settings-missing": s.SettingsProblem = "settings.txt does not exist. Put it back, or pick a device to start a new one with nothing else picked."; break;
                 case "still-covered":
                     world.CoveringPattern = "Headphones (*)";
                     world.Covered.Add(Arctis);
