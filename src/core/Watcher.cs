@@ -396,7 +396,7 @@ namespace DiscordStreamMute
             switch (request)
             {
                 case WatcherRequest.Pause:
-                    if (mode != WatcherMode.Paused) Pause();
+                    Pause();
                     break;
                 case WatcherRequest.Resume:
                     if (mode == WatcherMode.Paused)
@@ -431,11 +431,23 @@ namespace DiscordStreamMute
         // written to disk: a pause ends with this process, so the tool is
         // always muting again after a restart.
         //
+        // Each pause asked for unmutes on the picked devices, also on a
+        // watcher that is paused already: it forgets the sessions the paused
+        // passes leave alone, so a mute set there during the pause ends too.
+        // An uninstall that cannot read the picks counts on this.
+        //
         // When Windows leaves something muted, the watcher is not paused and
         // answers with the mode it was in: "paused, not muted on the picked
-        // devices" would not be true, and asking again tries again.
+        // devices" would not be true, and asking again tries again. One that
+        // was paused stays paused.
         private static void Pause()
         {
+            Dictionary<string, Seen> letGo = new Dictionary<string, Seen>();
+            foreach (KeyValuePair<string, Seen> entry in leftUnmuted)
+            {
+                if (!entry.Key.StartsWith(PickedPaused, StringComparison.Ordinal)) letGo.Add(entry.Key, entry.Value);
+            }
+            leftUnmuted = letGo;
             string passReason = "pause";
             bool unmuted;
             string problem = Pass(ref passReason, WatcherMode.Paused, PauseLockWaitMs, out unmuted);
@@ -446,9 +458,11 @@ namespace DiscordStreamMute
             }
             if (problem != null)
             {
-                Log.Write("Not paused: " + problem + (mode == WatcherMode.Failing ? ". The watcher is still not working." : ". Muting goes on."));
+                if (mode == WatcherMode.Paused) Log.Write("Still paused. " + problem + ".");
+                else Log.Write("Not paused: " + problem + (mode == WatcherMode.Failing ? ". The watcher is still not working." : ". Muting goes on."));
                 return;
             }
+            if (mode == WatcherMode.Paused) return;
             mode = WatcherMode.Paused;
             failedPasses = 0;
             lastError = null;

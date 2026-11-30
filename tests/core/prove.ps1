@@ -322,8 +322,9 @@ function Scenario-Watcher([string]$device) {
     Start-Sleep -Milliseconds 6000
     $state = Probe-State $dir
     Check '--once during a pause warns that the paused watcher may unmute, and its mute stands past a safety scan' ((First-Line $out) -match '^Warning: the watcher is paused and may unmute Discord again\. Use --resume first\.' -and $out -match 'muted just now' -and $state -eq 'muted') ((First-Line $out) + "; probe $state 6 s later")
-    Run $exe @('--pause') | Out-Null
-    Check '--pause twice is one pause' ((Log-Count $dir '  Paused\.') -eq 1) "'Paused.' lines in the log: $(Log-Count $dir '  Paused\.')"
+    $out = Run $exe @('--pause')
+    $state = Probe-State $dir
+    Check '--pause again while paused unmutes what --once muted, and is still one pause' ((First-Line $out) -match '^Paused\.' -and $state -eq 'NOT muted' -and (Log-Count $dir '  Paused\.') -eq 1) ((First-Line $out) + "; probe $state; 'Paused.' lines in the log: $(Log-Count $dir '  Paused\.')")
 
     $out = Run $exe @('--resume')
     $state = Probe-State $dir
@@ -533,6 +534,22 @@ function Scenario-Setup([string]$device, [string]$observer) {
     $out = Run $tests @('uninstall', $lost)
     Check 'uninstall with settings.txt deleted has the watcher unmute what it was muting, and nothing else' ($held -eq 'muted' -and $out -match 'the watcher unmuted Discord where it plays on the devices it was muting' -and (Probe-State $observer) -eq 'NOT muted' -and (Probe-State $observer 'DsmOtherProbe') -eq 'muted') ($out -replace "`r?`n", ' / ')
 
+    # The same with the watcher paused already, and a mute set during the pause, which the paused watcher leaves alone.
+    $pausedRoot = Join-Path $root 'uninstall-lost-settings-paused'
+    Run $tests @('install', $pausedRoot, $exePath, '--device', $device, '--app', 'DsmAudioProbe') | Out-Null
+    $pausedExe = Join-Path $pausedRoot 'Installed\DiscordStreamMute.exe'
+    Wait-Until { (Probe-State $observer) -eq 'muted' } 3000 | Out-Null
+    $paused = First-Line (Run $pausedExe @('--pause'))
+    # Past the 2 s in which the watcher unmutes again a session it has just unmuted.
+    Start-Sleep -Milliseconds 2500
+    $once = Run $pausedExe @('--once')
+    Remove-Item -LiteralPath (Join-Path $pausedRoot 'Installed\settings.txt')
+    Start-Sleep -Milliseconds 1500
+    $held = Probe-State $observer
+    $out = Run $tests @('uninstall', $pausedRoot)
+    $after = Probe-State $observer
+    Check 'uninstall with settings.txt deleted and the watcher paused also ends a mute set during the pause' ($paused -match '^Paused\.' -and $once -match 'muted just now' -and $held -eq 'muted' -and $out -match 'the watcher unmuted Discord where it plays on the devices it was muting' -and $after -eq 'NOT muted') ("$paused / --once: $(First-Line $once); probe $held before the uninstall, $after after: " + ($out -replace "`r?`n", ' / '))
+
     $dead = Join-Path $root 'uninstall-lost-settings-no-watcher'
     Run $tests @('install', $dead, $exePath, '--device', $device, '--app', 'DsmAudioProbe') | Out-Null
     Wait-Until { (Probe-State $observer) -eq 'muted' } 3000 | Out-Null
@@ -544,7 +561,7 @@ function Scenario-Setup([string]$device, [string]$observer) {
     Run $observerExe @('--unmute', '--app', 'DsmOtherProbe') | Out-Null
     $other.Kill()
 
-    foreach ($sandbox in $fresh, $plain, $custom, $lost, $dead) { Run $tests @('cleanup', $sandbox) | Out-Null }
+    foreach ($sandbox in $fresh, $plain, $custom, $lost, $pausedRoot, $dead) { Run $tests @('cleanup', $sandbox) | Out-Null }
 }
 
 function Scenario-Locks([string[]]$connected) {
