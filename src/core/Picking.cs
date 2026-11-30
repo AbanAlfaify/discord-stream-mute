@@ -41,10 +41,11 @@ namespace DiscordStreamMute
         // Sessions that were muted on what was just unpicked and are unmuted now.
         public List<SessionInfo> Unmuted = new List<SessionInfo>();
 
-        // After an unpick that had something to unmute: the watcher was stuck
-        // in a pass that began on the old settings, so it may mute there once
-        // more. It reads the new settings on its next pass and leaves the
-        // device alone from then on, but nothing unmutes it again.
+        // After an unpick, or an app's removal, that had something to unmute:
+        // the watcher was stuck in a pass that began on the old settings, so
+        // it may mute there once more. It reads the new settings on its next
+        // pass and leaves the device alone from then on, but nothing unmutes
+        // it again.
         public bool WatcherBusy;
     }
 
@@ -213,8 +214,10 @@ namespace DiscordStreamMute
     // The apps to mute, as the window's "Apps to mute" line edits them.
     internal static class AppPicker
     {
-        // Adds or removes a process name, with or without ".exe". Removing
-        // one unmutes that app once on the picked devices, the way an unpick
+        // Adds or removes an app entry: a process name, with or without
+        // ".exe", or a pattern. Removing one unmutes, once and on the picked
+        // devices, the apps that no remaining entry picks, and waits for the
+        // watcher only when there is such an app to unmute, the way an unpick
         // does. The result uses Picked, AlreadyPicked, Unpicked and NotPicked.
         public static PickResult SetPicked(Instance instance, string name, bool picked)
         {
@@ -238,19 +241,21 @@ namespace DiscordStreamMute
                 }
                 if (result.Outcome == PickOutcome.Picked || result.Outcome == PickOutcome.Unpicked) result.Entries.Add(app);
             });
-            if (result.Outcome != PickOutcome.Unpicked || saved.Devices.Count == 0) return result;
+            if (result.Outcome != PickOutcome.Unpicked || MutedAndDropped(saved, app).Count == 0) return result;
 
             bool locked = instance.PassLock.Enter(DevicePicker.UnpickWaitMs);
-            result.WatcherBusy = !locked;
             try
             {
+                // Read again: another command may have added an entry since
+                // the save, and what it picks must stay muted.
                 Settings now;
                 string problem;
                 if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
-                if (Audio.MatchesAny(now.Apps, app)) return result;
                 Settings only = new Settings();
                 only.Devices = now.Devices;
-                only.Apps.Add(app);
+                only.Apps = MutedAndDropped(now, app);
+                if (only.Apps.Count == 0) return result;
+                result.WatcherBusy = !locked;
                 foreach (SessionInfo s in Audio.Scan(only, Audio.ActionUnmute))
                 {
                     if (s.Changed) result.Unmuted.Add(s);
@@ -261,6 +266,23 @@ namespace DiscordStreamMute
                 if (locked) instance.PassLock.Exit();
             }
             return result;
+        }
+
+        // The process names that are muted on a picked device, that the
+        // removed entry picked, and that no remaining entry picks. Decided
+        // per process and not per entry: with "Discord" and "Discord*" both
+        // saved, removing the pattern leaves Discord picked.
+        private static List<string> MutedAndDropped(Settings remaining, string removed)
+        {
+            Settings was = new Settings();
+            was.Devices = remaining.Devices;
+            was.Apps.Add(removed);
+            List<string> names = new List<string>();
+            foreach (SessionInfo s in Audio.Scan(was, Audio.ActionReport))
+            {
+                if (s.TargetDevice && s.TargetApp && s.Muted && !Audio.MatchesAny(remaining.Apps, s.App) && !names.Contains(s.App)) names.Add(s.App);
+            }
+            return names;
         }
     }
 

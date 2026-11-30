@@ -81,11 +81,6 @@ namespace DiscordStreamMute
             return settings;
         }
 
-        public static Settings Update(Action<Settings> change)
-        {
-            return Update(Instance.Self, change);
-        }
-
         // The one way to change settings.txt. Reads the file, runs change on
         // what it holds and saves when that altered what gets muted, holding
         // the copy's SettingsLock throughout, so a pick in the window, a
@@ -179,7 +174,8 @@ namespace DiscordStreamMute
         }
 
         // Written to a temp file first, so a reader never sees half of it.
-        public static void Save(Instance instance, Settings settings)
+        // Update is the only caller, and it holds the copy's SettingsLock.
+        private static void Save(Instance instance, Settings settings)
         {
             string path = instance.SettingsPath;
             StringBuilder text = new StringBuilder();
@@ -192,45 +188,38 @@ namespace DiscordStreamMute
             foreach (string device in settings.Devices) text.AppendLine("device = " + device);
             foreach (string app in settings.Apps) text.AppendLine("app = " + app);
 
-            // Every writer stages through the same .tmp, so the lock is taken
-            // here too, for a caller that saves without having read first.
-            instance.SettingsLock.Enter();
-            try
+            string temp = path + ".tmp";
+            File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
+
+            // File.Replace leaves a moment where the file does not exist.
+            // This swaps it in one step, so the watcher never sees a gap.
+            // Windows refuses the swap while any program has settings.txt
+            // open, even just to read it, so a reader passing by is
+            // waited out for half a second.
+            int error = 0;
+            bool busy = true;
+            for (int attempt = 0; attempt < 20 && busy; attempt++)
             {
-                string temp = path + ".tmp";
-                File.WriteAllText(temp, text.ToString(), new UTF8Encoding(false));
-
-                // File.Replace leaves a moment where the file does not exist.
-                // This swaps it in one step, so the watcher never sees a gap.
-                // Windows refuses the swap while any program has settings.txt
-                // open, even just to read it, so a reader passing by is
-                // waited out for half a second.
-                int error = 0;
-                bool busy = true;
-                for (int attempt = 0; attempt < 20 && busy; attempt++)
-                {
-                    if (attempt > 0) Thread.Sleep(25);
-                    // 1 = MOVEFILE_REPLACE_EXISTING
-                    if (MoveFileEx(temp, path, 1)) return;
-                    error = Marshal.GetLastWin32Error();
-                    // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION
-                    busy = error == 5 || error == 32;
-                }
-
-                try { File.Delete(temp); } catch { }
-                string hint = "";
-                if (busy)
-                {
-                    // Windows answers "access denied" for a read-only file too.
-                    bool readOnly = false;
-                    try { readOnly = (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0; } catch { }
-                    hint = readOnly
-                        ? " The file is read-only. Clear that in its properties and try again."
-                        : " Another program may have the file open. Close it and try again.";
-                }
-                throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")." + hint);
+                if (attempt > 0) Thread.Sleep(25);
+                // 1 = MOVEFILE_REPLACE_EXISTING
+                if (MoveFileEx(temp, path, 1)) return;
+                error = Marshal.GetLastWin32Error();
+                // 5 = ERROR_ACCESS_DENIED, 32 = ERROR_SHARING_VIOLATION
+                busy = error == 5 || error == 32;
             }
-            finally { instance.SettingsLock.Exit(); }
+
+            try { File.Delete(temp); } catch { }
+            string hint = "";
+            if (busy)
+            {
+                // Windows answers "access denied" for a read-only file too.
+                bool readOnly = false;
+                try { readOnly = (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0; } catch { }
+                hint = readOnly
+                    ? " The file is read-only. Clear that in its properties and try again."
+                    : " Another program may have the file open. Close it and try again.";
+            }
+            throw new IOException("Cannot save " + path + " (" + new System.ComponentModel.Win32Exception(error).Message + ")." + hint);
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
