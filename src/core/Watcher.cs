@@ -18,8 +18,21 @@ namespace DiscordStreamMute
         private const int RenewMinutes = 10;
 
         // Extra checks shortly after a notification, in case the new session
-        // was not listed yet on the first look.
+        // was not listed yet on the first look, and after an unmute (see
+        // SettleMs).
         private static readonly int[] FollowUpDelaysMs = { 250, 1000 };
+        private const string FollowUp = ", follow-up";
+
+        // When sessions of one exe open together where Windows keeps a mute
+        // for it, Windows can mute one of them again right after the
+        // watcher's unmute. Measured with two to four opening at once: 99 of
+        // 186 sessions were muted again once, 35 to 213 ms after the unmute,
+        // and none twice. So for this long after its first unmute of a
+        // session, a pass that finds the session muted unmutes it again, up
+        // to MaxUnmutes unmutes in all: one more than was ever needed. The
+        // follow-ups after an unmute run at 250 and 1250 ms, inside it.
+        private const int SettleMs = 2000;
+        private const int MaxUnmutes = 3;
 
         // Not working takes both: this many failed passes in a row, and this
         // long since the first of them. One or two passes fail when a device
@@ -56,6 +69,7 @@ namespace DiscordStreamMute
         private static string reason;
         private static int nextPassTick;
         private static int followUp = -1;
+        private static string followUpReason;
         private static int failedPasses;
         private static int firstFailureTick;
         private static string lastError;
@@ -70,16 +84,34 @@ namespace DiscordStreamMute
         private static readonly List<string> keptMuted = new List<string>();
 
         // The sessions the watcher has seen not muted, or unmuted itself, on
-        // a device it unmutes on. It leaves them alone from then on, so it
-        // unmutes a session at most once, and a mute set on it later, by hand,
-        // by --once or by another copy's watcher, stands. Unmuting on every
-        // pass, two copies' watchers would take turns on a device for as long
-        // as both run. Each key also says why the device is unmuted on, so a
-        // device ticked during a pause is unmuted on again. Every pass builds
-        // it anew from the sessions it finds, so it holds no session that
-        // ended or that a pass muted.
-        private static List<string> leftUnmuted = new List<string>();
+        // a device it unmutes on. Once a session has settled (see Seen), it
+        // leaves it alone, so a mute set on it later, by hand, by --once or
+        // by another copy's watcher, stands. Unmuting on every pass, two
+        // copies' watchers would take turns on a device for as long as both
+        // run. Each key also says why the device is unmuted on, so a device
+        // ticked during a pause is unmuted on again. Every pass builds it
+        // anew from the sessions it finds, so it holds no session that ended
+        // or that a pass muted.
+        private static Dictionary<string, Seen> leftUnmuted = new Dictionary<string, Seen>();
+        private const string PickedPaused = "picked, paused ";
+        private const string LetGo = "let go ";
         private static bool trimmed;
+
+        // A session found not muted has settled. One the watcher unmuted
+        // settles SettleMs after the first unmute, or at MaxUnmutes unmutes.
+        private sealed class Seen
+        {
+            // When the watcher first unmuted the session, and how many times
+            // in all. None when it found the session not muted.
+            public int FirstUnmuteTick;
+            public int Unmutes;
+
+            // Not settled yet: a pass that finds it muted unmutes it again.
+            public bool Settling(int now)
+            {
+                return Unmutes > 0 && Unmutes < MaxUnmutes && unchecked(now - FirstUnmuteTick) < SettleMs;
+            }
+        }
 
         public static void Run()
         {
@@ -182,7 +214,25 @@ namespace DiscordStreamMute
         {
             passDue = true;
             reason = "session event";
+            FollowUpsAfter(reason);
+        }
+
+        // The follow-ups start over after a pass for this reason, and are
+        // logged as its follow-ups.
+        private static void FollowUpsAfter(string passReason)
+        {
             followUp = 0;
+            followUpReason = passReason.EndsWith(FollowUp) ? passReason : passReason + FollowUp;
+        }
+
+        // The next pass: a follow-up while one is due, else a safety scan.
+        private static void ScheduleNext()
+        {
+            int wait = SafetyScanSeconds * 1000;
+            if (followUp >= 0 && followUp < FollowUpDelaysMs.Length) wait = FollowUpDelaysMs[followUp++];
+            else followUp = -1;
+            nextPassTick = unchecked(Environment.TickCount + wait);
+            reason = followUp < 0 ? "safety scan" : followUpReason;
         }
 
         // The tray menu blocks the loop thread until it closes. Windows keeps
@@ -198,7 +248,9 @@ namespace DiscordStreamMute
         {
             if (!passDue) return;
             passDue = false;
-            string problem = Pass(reason, mode, PassLockWaitMs);
+            string passReason = reason;
+            bool unmuted;
+            string problem = Pass(ref passReason, mode, PassLockWaitMs, out unmuted);
 
             // Left alone, .NET lets the leftovers of every pass pile up for a
             // long time before it cleans up (measured: about 0.7 MB per
@@ -232,11 +284,8 @@ namespace DiscordStreamMute
                 }
             }
 
-            int wait = SafetyScanSeconds * 1000;
-            if (followUp >= 0 && followUp < FollowUpDelaysMs.Length) wait = FollowUpDelaysMs[followUp++];
-            else followUp = -1;
-            nextPassTick = unchecked(Environment.TickCount + wait);
-            reason = followUp < 0 ? "safety scan" : "session event, follow-up";
+            if (unmuted) FollowUpsAfter(passReason);
+            ScheduleNext();
         }
 
         // What a pass in this mode does on a device. Muting keeps the apps
@@ -245,7 +294,7 @@ namespace DiscordStreamMute
         // before, so a session that opens during a pause, or a device ticked
         // during one, would otherwise stay muted. On a device the watcher has
         // let go, it unmutes them in either mode (see keptMuted). An unmute
-        // reaches each session once (see leftUnmuted).
+        // reaches each session until it has settled (see leftUnmuted).
         private static int ActionOn(string deviceId, string deviceName, WatcherMode passMode)
         {
             if (Audio.MatchesAny(live.Current.Devices, deviceName)) return passMode == WatcherMode.Paused ? Audio.ActionUnmute : Audio.ActionMute;
@@ -255,7 +304,7 @@ namespace DiscordStreamMute
         // A session on a device the watcher unmutes on, with the reason.
         private static string UnmuteKey(SessionInfo s)
         {
-            return (Audio.MatchesAny(live.Current.Devices, s.Device) ? "picked, paused " : "let go ") + s.Id;
+            return (Audio.MatchesAny(live.Current.Devices, s.Device) ? PickedPaused : LetGo) + s.Id;
         }
 
         // One pass, as a watcher in passMode runs it. Null when every session
@@ -263,9 +312,12 @@ namespace DiscordStreamMute
         // (see leftUnmuted), or else what did not, as when Core Audio threw or
         // Windows did not apply a mute. A device the watcher let go does not
         // fail the pass: each session Windows did not unmute there is logged
-        // once for as long as the passes in a row find it so.
-        private static string Pass(string passReason, WatcherMode passMode, int lockWaitMs)
+        // once for as long as the passes in a row find it so. passReason ends
+        // as the reason the pass logged, and unmuted says whether it unmuted
+        // a session.
+        private static string Pass(ref string passReason, WatcherMode passMode, int lockWaitMs, out bool unmuted)
         {
+            unmuted = false;
             bool locked = instance.PassLock.Enter(lockWaitMs);
             try
             {
@@ -281,9 +333,14 @@ namespace DiscordStreamMute
                 DeviceAction actionOn = delegate(string id, string name) { return ActionOn(id, name, passMode); };
                 Audio.SyncRegistrations(actionOn, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log.Write);
 
-                List<string> left = leftUnmuted;
-                Predicate<SessionInfo> leave = delegate(SessionInfo s) { return left.Contains(UnmuteKey(s)); };
-                List<string> stillLeft = new List<string>();
+                Dictionary<string, Seen> left = leftUnmuted;
+                int now = Environment.TickCount;
+                Predicate<SessionInfo> leave = delegate(SessionInfo s)
+                {
+                    Seen seen;
+                    return left.TryGetValue(UnmuteKey(s), out seen) && !seen.Settling(now);
+                };
+                Dictionary<string, Seen> stillLeft = new Dictionary<string, Seen>();
                 string notDone = null;
                 List<string> letGoNotDone = new List<string>();
                 foreach (SessionInfo s in Audio.Scan(live.Current.Apps, actionOn, leave))
@@ -291,16 +348,29 @@ namespace DiscordStreamMute
                     if (!s.TargetApp) continue;
                     bool mute = actionOn(s.DeviceId, s.Device) == Audio.ActionMute;
                     string key = mute ? null : UnmuteKey(s);
-                    bool alone = key != null && left.Contains(key);
+                    Seen seen = null;
+                    if (key != null) left.TryGetValue(key, out seen);
                     if (s.Changed) Log.Write((mute ? "Muted " : "Unmuted ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
-                    else if (s.Muted != mute && !alone)
+                    else if (s.Muted != mute && seen == null)
                     {
                         string what = "Windows did not " + (mute ? "mute " : "unmute ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
                         if (Audio.MatchesAny(live.Current.Devices, s.Device)) notDone = what;
                         else letGoNotDone.Add(what);
                     }
                     if (mute && s.Muted && !keptMuted.Contains(s.DeviceId)) keptMuted.Add(s.DeviceId);
-                    if (key != null && (alone || !s.Muted)) stillLeft.Add(key);
+                    if (key == null) continue;
+                    if (s.Changed)
+                    {
+                        if (seen == null)
+                        {
+                            seen = new Seen();
+                            seen.FirstUnmuteTick = now;
+                        }
+                        seen.Unmutes++;
+                        unmuted = true;
+                    }
+                    else if (seen == null && !s.Muted) seen = new Seen();
+                    if (seen != null) stillLeft[key] = seen;
                 }
                 leftUnmuted = stillLeft;
                 foreach (string what in letGoNotDone)
@@ -349,11 +419,11 @@ namespace DiscordStreamMute
             return mode;
         }
 
+        // Follow-ups that are due still run after it.
         private static void ScanNow(string why)
         {
             passDue = true;
             reason = why;
-            followUp = -1;
             RunPassIfDue();
         }
 
@@ -366,7 +436,14 @@ namespace DiscordStreamMute
         // devices" would not be true, and asking again tries again.
         private static void Pause()
         {
-            string problem = Pass("pause", WatcherMode.Paused, PauseLockWaitMs);
+            string passReason = "pause";
+            bool unmuted;
+            string problem = Pass(ref passReason, WatcherMode.Paused, PauseLockWaitMs, out unmuted);
+            if (unmuted)
+            {
+                FollowUpsAfter(passReason);
+                ScheduleNext();
+            }
             if (problem != null)
             {
                 Log.Write("Not paused: " + problem + (mode == WatcherMode.Failing ? ". The watcher is still not working." : ". Muting goes on."));

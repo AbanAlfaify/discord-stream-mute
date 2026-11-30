@@ -99,6 +99,15 @@ function Probe-State([string]$copyDir, [string]$app = 'DsmAudioProbe') {
     return 'muted'
 }
 
+# pid -> 'muted' or 'NOT muted', for every session of the app.
+function App-States([string]$copyDir, [string]$app) {
+    $states = @{}
+    foreach ($line in ((Run (Join-Path $copyDir 'DiscordStreamMute.exe') @('--list')) -split "`r?`n")) {
+        if ($line -match "^\s+(\[x\] )?\s*$app\s+pid (\d+)\s.*?(NOT muted|muted)\s*$") { $states[[int]$Matches[2]] = $Matches[3] }
+    }
+    return $states
+}
+
 function New-Copy([string]$name, [string[]]$settings) {
     $dir = Join-Path $root $name
     New-Item -ItemType Directory -Path $dir | Out-Null
@@ -108,11 +117,16 @@ function New-Copy([string]$name, [string[]]$settings) {
     return $dir
 }
 
-function Start-Probe([string]$name = 'DsmAudioProbe') {
+function New-ProbeFile([string]$name) {
     $dir = Join-Path $root ('probe-' + [Guid]::NewGuid().ToString('N').Substring(0, 6))
     New-Item -ItemType Directory -Path $dir | Out-Null
     $file = Join-Path $dir "$name.exe"
     Copy-Item -LiteralPath (Join-Path $bin 'DsmAudioProbe.exe') -Destination $file
+    return $file
+}
+
+# A probe started from an exe of its own, or from a given one: Windows keeps a mute for each exe path.
+function Start-Probe([string]$name = 'DsmAudioProbe', [string]$file = (New-ProbeFile $name)) {
     $probe = Start-Process -FilePath $file -WindowStyle Hidden -PassThru
     $script:probes += $probe
     return $probe
@@ -301,7 +315,9 @@ function Scenario-Watcher([string]$device) {
     Check '--status says paused, and that the watcher mutes nothing' ((First-Line (Run $exe @('--status'))) -match 'running, paused: mutes nothing until --resume') (First-Line (Run $exe @('--status')))
     $ms = Wait-Until { (Log-Count $dir 'Tray icon shown \(paused\)') -gt 0 } 3000
     Check 'the tray icon is added while paused' ($ms -ge 0 -and (Tray-Entry $exe)) ("log: " + (Log-Lines $dir | Where-Object { $_ -match 'Tray icon' } | Select-Object -Last 1) + "; Windows lists the icon: " + (Tray-Entry $exe))
-    # The paused watcher has seen the probe's session not muted, so it leaves a mute set on it later alone.
+    # The paused watcher has unmuted the probe's session, so once that has settled, 2 s after the unmute, it leaves
+    # a mute set on it later alone.
+    Start-Sleep -Milliseconds 2500
     $out = Run $exe @('--once')
     Start-Sleep -Milliseconds 6000
     $state = Probe-State $dir
@@ -646,6 +662,58 @@ function Scenario-Edges([string]$device) {
         Tests $y @('send', 'quit') | Out-Null
         $xWatcher.WaitForExit(4000) | Out-Null; $yWatcher.WaitForExit(4000) | Out-Null
         $probe.Kill()
+    }
+
+    Write-Host "`n== Edges: two sessions of the app that open together where Windows keeps a mute =="
+    # Windows keeps a mute for each exe and device and starts the exe's next session there muted. When two
+    # sessions open together, it mutes one of them again right after the watcher's unmute. On a device the
+    # watcher unmutes on, let go or picked during a pause, both must end not muted. Each run first leaves a kept
+    # mute: another copy's --once mutes a session of the exe, which then ends.
+    foreach ($act in 'unpick', 'pause') {
+        $pair = 'DsmPair' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
+        $pairFile = New-ProbeFile $pair
+        $w = New-Copy "pair-$act-w" @("device = $device", "app = $pair")
+        $h = New-Copy "pair-$act-h" @("device = $device", "app = $pair")
+        $wWatcher = Start-Watcher $w 'DsmCoreTests.exe' 'watch'
+        Wait-Until { (Log-Count $w 'Pass \[startup\]') -gt 0 } 5000 | Out-Null
+        $probe = Start-Probe $pair $pairFile
+        $ready = Wait-Until { (Probe-State $w $pair) -eq 'muted' } 4000
+        $said = if ($act -eq 'pause') { Run (Join-Path $w 'DiscordStreamMute.exe') @('--pause') } else { Run (Join-Path $w 'DiscordStreamMute.exe') @('--remove-device', $device) }
+        Start-Sleep -Milliseconds 500
+        $probe.Kill(); $probe.WaitForExit()
+        $runs = 15; $premise = 0; $stuck = 0; $again = 0; $missed = 0
+        $notes = @()
+        for ($i = 1; $i -le $runs; $i++) {
+            $probe = Start-Probe $pair $pairFile
+            Wait-Until { (App-States $w $pair).ContainsKey($probe.Id) } 4000 30 | Out-Null
+            Start-Sleep -Milliseconds 300
+            Run (Join-Path $h 'DiscordStreamMute.exe') @('--once') | Out-Null
+            $probe.Kill(); $probe.WaitForExit()
+            Start-Sleep -Milliseconds 300
+            $from = (Log-Lines $w).Count
+            $batch = @((Start-Probe $pair $pairFile), (Start-Probe $pair $pairFile))
+            Start-Sleep -Milliseconds 2500
+            $states = App-States $w $pair
+            $unmutes = @(Log-Lines $w | Select-Object -Skip $from | ForEach-Object { if ($_ -match "Unmuted $pair \(pid (\d+)\)") { [int]$Matches[1] } })
+            $held = $true
+            $run = foreach ($p in $batch) {
+                $times = @($unmutes | Where-Object { $_ -eq $p.Id }).Count
+                $state = $states[$p.Id]
+                if ($times -eq 0) { $held = $false; if ($state -ne 'NOT muted') { $missed++ } }
+                elseif ($state -ne 'NOT muted') { $stuck++ }
+                if ($times -ge 2) { $again++ }
+                "$($p.Id) unmuted ${times}x, now $state"
+            }
+            if ($held) { $premise++ }
+            $notes += "run ${i}: " + ($run -join ', ')
+            foreach ($p in $batch) { $p.Kill(); $p.WaitForExit() }
+        }
+        # Both opened muted and were unmuted by the watcher in most runs, and Windows muted one again at least once,
+        # or nothing here was tested.
+        $ok = $ready -ge 0 -and $premise -ge 12 -and $stuck -eq 0 -and $again -ge 1
+        Check "after the $act, two sessions that open together where Windows keeps a mute both end not muted" $ok ("the $act said: $(First-Line $said); $premise of $runs runs opened both muted and the watcher unmuted both; $stuck sessions it unmuted still muted 2.5 s after they opened; $again unmuted again after Windows muted them again; $missed never unmuted and muted`n        " + ($notes -join "`n        "))
+        Tests $w @('send', 'quit') | Out-Null
+        $wWatcher.WaitForExit(4000) | Out-Null
     }
 
     Write-Host "`n== Edges: removing an app entry =="

@@ -244,7 +244,9 @@ namespace DiscordStreamMute.Tests
             // Not set up offers no Pause muting button: paused from a terminal, as --pause does.
             WatcherLink.Send(copy, WatcherRequest.Pause);
             Until(delegate { return Status().StartsWith("Paused. "); }, 3 * Second);
-            // A mute left on a device that is not picked, as one from before the last sign-in is.
+            // A mute left on a device that is not picked, as one from before the last sign-in is. Set once the
+            // untick's unmute has settled, 2 s after it, so that only the tick can end it.
+            Thread.Sleep(2500);
             bool mutedBefore = false;
             for (int attempt = 1; attempt <= Tries && !mutedBefore; attempt++)
             {
