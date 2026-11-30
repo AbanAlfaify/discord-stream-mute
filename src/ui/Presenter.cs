@@ -157,10 +157,25 @@ namespace DiscordStreamMute
             foreach (DeviceSnapshot reported in snapshot.Devices)
             {
                 DeviceSnapshot device = reported;
-                DeviceKey remembered;
+                DeviceKey remembered, pattern;
                 if (!last.ContainsKey(device.Key) && Remembered(device, out remembered))
                 {
                     device = AsRemembered(device, remembered);
+                }
+                else if (!last.ContainsKey(device.Key) && TakesOver(device, out pattern))
+                {
+                    // The device gets the wildcard's place, and the wildcard's
+                    // row, should it come back, is this device's.
+                    order[order.IndexOf(pattern)] = device.Key;
+                    if (top.Remove(pattern)) top.Add(device.Key);
+                    last.Remove(pattern);
+                    aliases[pattern] = device.Key;
+                    Tick tick;
+                    if (pending.TryGetValue(pattern, out tick))
+                    {
+                        pending.Remove(pattern);
+                        pending[device.Key] = tick;
+                    }
                 }
                 else if (!last.ContainsKey(device.Key))
                 {
@@ -228,6 +243,24 @@ namespace DiscordStreamMute
                     aliases[device.Key] = key;
                     return true;
                 }
+            }
+            return false;
+        }
+
+        // The other way round: the window opened while the device was
+        // unplugged, so the saved wildcard that covers it has a row of its
+        // own, and now the device is connected.
+        private bool TakesOver(DeviceSnapshot device, out DeviceKey pattern)
+        {
+            pattern = new DeviceKey();
+            if (!device.Connected) return false;
+            foreach (DeviceKey key in order)
+            {
+                string saved = last[key].PickName ?? "";
+                if (present.Contains(key) || last[key].Connected || (saved.IndexOf('*') < 0 && saved.IndexOf('?') < 0)) continue;
+                if (!Audio.Matches(saved, device.PickName ?? "")) continue;
+                pattern = key;
+                return true;
             }
             return false;
         }
