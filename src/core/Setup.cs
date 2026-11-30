@@ -181,11 +181,13 @@ namespace DiscordStreamMute
 
                 // A watcher that has lost its settings.txt still mutes what it
                 // last read from it. Only that watcher knows what that is, so
-                // it is asked to pause, which unmutes it.
+                // it is asked to pause, which unmutes it where it plays.
+                bool picked = settings != null && settings.Devices.Count > 0;
                 if (problem != null && WatcherLink.Send(target, WatcherRequest.Pause) == WatcherStatus.Paused)
                 {
-                    notes.Add("Could not read the picks (" + problem + "), so the watcher unmuted what it had muted.");
+                    notes.Add("Could not read the picks (" + problem + "), so the watcher unmuted Discord where it plays on the devices it was muting.");
                     problem = null;
+                    picked = true;
                 }
 
                 stopped = StopAll(target);
@@ -201,7 +203,10 @@ namespace DiscordStreamMute
                     }
                 }
                 catch (Exception ex) { problem = ex.Message; }
-                if (problem != null) notes.Add("Could not unmute (" + problem + "). Anything the watcher muted stays muted, even after that app restarts, until you unmute it in the volume mixer.");
+                // Windows keeps a mute for each app's exe and device, and
+                // only a session that plays can be unmuted.
+                if (problem != null) notes.Add("Could not unmute (" + problem + "). Anything the watcher muted stays muted, even after the app restarts, until it updates or you unmute it in the volume mixer while it plays.");
+                else if (picked) notes.Add("Where Discord was not playing on a picked device, it may stay muted: Windows starts it muted there until it updates, or until you unmute it in the volume mixer while it plays.");
 
                 LoginEntry.Set(target, false);
                 TryDelete(target.StartMenuLink);

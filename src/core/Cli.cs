@@ -259,11 +259,11 @@ namespace DiscordStreamMute
                 case PickOutcome.StillCovered:
                     if (entries.Length > 0) o.AppendLine("Unpicked: " + entries);
                     foreach (SessionInfo s in result.Unmuted) o.AppendLine("    unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
-                    if (result.Outcome == PickOutcome.Unpicked && result.Unmuted.Count == 0 && !result.WatcherBusy && result.UnmuteFailure == null) o.AppendLine("    nothing to unmute");
+                    if (result.Outcome == PickOutcome.Unpicked && result.Unmuted.Count == 0 && !result.WatcherBusy && result.UnmuteFailure == null) o.AppendLine("    no muted session there right now");
                     if (result.UnmuteFailure != null)
                     {
                         o.AppendLine("Warning: could not unmute (" + result.UnmuteFailure.Message + "), so Discord may still be muted there.");
-                        o.AppendLine((Audio.DidNotAnswer(result.UnmuteFailure) ? "    Once Windows audio answers: " : "    To unmute it: ") + "--unmute --device \"" + name + "\"");
+                        o.AppendLine((Audio.DidNotAnswer(result.UnmuteFailure) ? "    Once Windows audio answers, while Discord plays there: " : "    To unmute it, while Discord plays there: ") + "--unmute --device \"" + name + "\"");
                     }
                     if (result.Outcome == PickOutcome.StillCovered)
                     {
@@ -272,8 +272,8 @@ namespace DiscordStreamMute
                     }
                     if (result.WatcherBusy)
                     {
-                        o.AppendLine("Warning: the watcher did not finish its pass in " + DevicePicker.UnpickWaitMs / 1000 + " seconds, so it may mute Discord there once more. After that it leaves the device alone.");
-                        o.AppendLine("    If it stays muted: --unmute --device \"" + name + "\"");
+                        o.AppendLine("Warning: the watcher did not finish its pass in " + DevicePicker.UnpickWaitMs / 1000 + " seconds, so it may mute Discord there once more. Its next pass unmutes it again.");
+                        o.AppendLine("    If it stays muted, while Discord plays there: --unmute --device \"" + name + "\"");
                     }
                     break;
             }
@@ -378,13 +378,13 @@ namespace DiscordStreamMute
             o.AppendLine("  --status      Watcher, login entry, whether settings.txt can be used, current mute state, recent log.");
             o.AppendLine("  --list        Every playback device and the apps on it, plus saved devices that are not connected.");
             o.AppendLine("  --add-device \"<name or pattern>\"      Pick a device to mute on.");
-            o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it and unmute the apps on it once.");
+            o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it, and unmute the apps where they play on it now.");
             o.AppendLine("  --pause       Unmute on the picked devices, and keep unmuting there until --resume or the next sign-in.");
             o.AppendLine("  --resume      Mute again after --pause.");
             o.AppendLine("  --once        Mute once and exit.");
             o.AppendLine("  --stop        Stop the watcher until the next login.");
             o.AppendLine("  --unmute      Unmute on the target devices (use --pause or --stop first).");
-            o.AppendLine("  --uninstall   Stop the watcher, unmute on the picked devices, remove the shortcuts and files.");
+            o.AppendLine("  --uninstall   Stop the watcher, unmute where the apps play on the picked devices, remove the shortcuts and files.");
             o.AppendLine();
             o.AppendLine("  What gets muted is saved in " + Instance.Self.SettingsPath + ".");
             o.AppendLine("  --device \"<pattern>\" and --app <name> go with --install to save them there,");

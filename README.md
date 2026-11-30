@@ -115,13 +115,13 @@ PowerShell end the commands that print something with `| Out-Host`.
 | `--status` | Whether the watcher is muting, paused, not working, not responding or not running, then the login entry, whether `settings.txt` can be used, current mute state and recent log. |
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
-| `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. A pattern must be written exactly as it is saved. |
+| `--remove-device "<name or pattern>"` | Unpick a device and unmute Discord where it plays on it now. A running watcher also ends the mute Windows keeps there, as [settings.txt](#settingstxt) says. A pattern must be written exactly as it is saved. |
 | `--pause` | Unmute Discord on the picked devices and keep it unmuted there, also in a session that opens during the pause, until `--resume` or the next sign-in. A tray icon shows while it is paused. If Windows leaves something muted, muting goes on and the command says so. |
 | `--resume` | Mute again after `--pause`. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. A watcher that was started as administrator needs an administrator terminal. |
 | `--unmute` | Unmute Discord on the target devices. Use `--pause` or `--stop` first. |
-| `--uninstall` | Stop the watcher, unmute Discord on the picked devices, and remove the login entry, the Start menu entry and the installed files. |
+| `--uninstall` | Stop the watcher, unmute Discord where it plays on the picked devices, and remove the login entry, the Start menu entry and the installed files. Where Discord is not playing, a mute Windows keeps stays, as [settings.txt](#settingstxt) says. |
 
 Every command acts on the copy it is run from: that copy's `settings.txt` and
 its own watcher. Only `--install` and `--uninstall` reach for the installed
@@ -170,10 +170,9 @@ app = Discord
   starts with no file starts one with nothing picked. Reading the file never
   writes it, so the window, `--status` and `--list` leave a deleted file
   deleted.
-- A device that drops out of the file this way, or by a hand edit, is not
-  unmuted. Windows remembers that mute for Discord's exe on that device, so
-  Discord stays muted there even after it restarts. To end it, tick and
-  untick the device in the window, or run `--unmute --device "<name>"`.
+- A device that drops out of the file this way, or by a hand edit, is no
+  longer picked, and the watcher lets it go as it lets go of an unticked one,
+  described below.
 - The program rewrites the whole file when you pick or unpick, so comments you
   add by hand are lost then.
 
@@ -187,10 +186,25 @@ do not lose each other's changes.
 .\DiscordStreamMute.exe --remove-device "Headphones (Elgato Wave:XLR)" | Out-Host
 ```
 
-Unpicking a device unmutes Discord on it once. The watcher only ever mutes, so
-a device you removed is not left muted. If the watcher is stuck for 15 seconds
-while you unpick, the window and the command warn that the mute may come back
-once.
+Unpicking a device unmutes Discord where it plays on that device at that
+moment. Windows also keeps a mute for each app's exe and device, and starts
+that app's next session there muted, even after the app restarts. So the watcher
+remembers every device it has kept Discord muted on since it started. Once
+such a device is no longer picked, by an untick, `--remove-device` or an edit
+of `settings.txt`, the watcher unmutes Discord there whenever Discord plays on
+it, paused or not, for as long as it runs.
+
+That does not reach a mute the running watcher never kept: one on a device
+unpicked before the last sign-in, one on a device Discord has not played on
+while it was picked since the watcher started, and every one after an
+uninstall. Discord then starts muted on that device until Discord updates,
+since the mute belongs to one Discord exe and an update installs a new one.
+To end it sooner, while Discord plays on that device, tick and untick it in
+the window, or run `--unmute --device "<name>"`. Neither does anything while
+Discord is not playing there.
+
+If the watcher is stuck for 15 seconds while you unpick, the window and the
+command warn that the mute may come back once.
 
 `--remove-device` follows one rule, and so does unticking a row. With a device
 name, it removes that name and every saved pattern that covers no other

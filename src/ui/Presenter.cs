@@ -453,9 +453,9 @@ namespace DiscordStreamMute
             List<Row> connected = picked.FindAll(delegate(Row r) { return r.Connected; });
             List<Row> voice = picked.FindAll(delegate(Row r) { return r.Device.VoiceOutput; });
             Row notApplied = rows.Find(delegate(Row r) { return ledger.IsNotApplied(r.Device.Key) && r.Checked; });
-            // Discord can stay muted where nothing picks it any more, as after
-            // a hand edit of settings.txt. Paused, it can also read muted on a
-            // picked device until the watcher unmutes it there.
+            // Discord can stay muted where nothing picks it any more, as with a
+            // mute Windows kept from before the watcher started. Paused, it can
+            // also read muted on a picked device until the watcher unmutes it.
             List<Row> muted = rows.FindAll(delegate(Row r) { return r.Connected && r.Device.Audio == DiscordAudio.Muted; });
             List<Row> mutedUnpicked = muted.FindAll(delegate(Row r) { return !r.Checked; });
             int n = picked.Count;

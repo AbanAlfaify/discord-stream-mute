@@ -59,6 +59,15 @@ namespace DiscordStreamMute
         private static int failedPasses;
         private static int firstFailureTick;
         private static string lastError;
+        private static string lastLetGoError;
+
+        // The ids of the devices this watcher has kept the apps muted on,
+        // having muted them or found them muted while it muted there. Windows
+        // keeps a session's mute for each app and device and starts the app's
+        // next session there muted, so a device in here that is no longer
+        // picked has its apps unmuted by every pass. Kept for the life of the
+        // process, and never holds a device the watcher did not keep muted.
+        private static readonly List<string> keptMuted = new List<string>();
         private static bool trimmed;
 
         public static void Run()
@@ -223,16 +232,19 @@ namespace DiscordStreamMute
         // muted on the picked devices. Paused, it unmutes them there: Windows
         // starts an app's session muted on a device where the app was muted
         // before, so a session that opens during a pause, or a device ticked
-        // during one, would otherwise stay muted.
+        // during one, would otherwise stay muted. On a device the watcher has
+        // let go, it unmutes them in either mode (see keptMuted).
         private static int ActionOn(string deviceId, string deviceName, WatcherMode passMode)
         {
-            if (!Audio.MatchesAny(live.Current.Devices, deviceName)) return Audio.ActionNone;
-            return passMode == WatcherMode.Paused ? Audio.ActionUnmute : Audio.ActionMute;
+            if (Audio.MatchesAny(live.Current.Devices, deviceName)) return passMode == WatcherMode.Paused ? Audio.ActionUnmute : Audio.ActionMute;
+            return keptMuted.Contains(deviceId) ? Audio.ActionUnmute : Audio.ActionNone;
         }
 
         // One pass, as a watcher in passMode runs it. Null when every session
-        // of the apps it acted on ended as it asked, or else what did not, as
-        // when Core Audio threw or Windows did not apply a mute.
+        // of the apps on a picked device ended as it asked, or else what did
+        // not, as when Core Audio threw or Windows did not apply a mute. A
+        // device the watcher let go does not fail the pass: what Windows did
+        // not unmute there is logged once.
         private static string Pass(string passReason, WatcherMode passMode, int lockWaitMs)
         {
             bool locked = instance.PassLock.Enter(lockWaitMs);
@@ -250,14 +262,22 @@ namespace DiscordStreamMute
                 DeviceAction actionOn = delegate(string id, string name) { return ActionOn(id, name, passMode); };
                 Audio.SyncRegistrations(actionOn, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log.Write);
 
-                string notDone = null;
+                string notDone = null, letGoNotDone = null;
                 foreach (SessionInfo s in Audio.Scan(live.Current.Apps, actionOn))
                 {
                     if (!s.TargetApp) continue;
                     bool mute = actionOn(s.DeviceId, s.Device) == Audio.ActionMute;
                     if (s.Changed) Log.Write((mute ? "Muted " : "Unmuted ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
-                    else if (s.Muted != mute) notDone = "Windows did not " + (mute ? "mute " : "unmute ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
+                    else if (s.Muted != mute)
+                    {
+                        string what = "Windows did not " + (mute ? "mute " : "unmute ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
+                        if (Audio.MatchesAny(live.Current.Devices, s.Device)) notDone = what;
+                        else letGoNotDone = what;
+                    }
+                    if (mute && s.Muted && !keptMuted.Contains(s.DeviceId)) keptMuted.Add(s.DeviceId);
                 }
+                if (letGoNotDone != null && letGoNotDone != lastLetGoError) Log.Write(letGoNotDone + ", which is no longer picked.");
+                lastLetGoError = letGoNotDone;
                 return notDone;
             }
             catch (Exception ex) { return ex.Message; }

@@ -482,7 +482,7 @@ function Scenario-Setup([string]$device, [string]$observer) {
     $ms = Wait-Until { (Probe-State $observer) -eq 'muted' } 3000
     Check 'an upgrade from 1.1 with --device and --app in its login entry moves them into settings.txt' ((Gone $old.Id) -and $state -match [regex]::Escape("settings.txt: device = $device") -and $state -match 'settings.txt: app = DsmAudioProbe' -and $state -notmatch 'app = Discord' -and $ms -ge 0) "login entry had --device `"$numbered`"; probe muted by the installed copy after $ms ms"
     $out = Run $tests @('uninstall', $custom)
-    Check 'uninstall unmutes the picks and removes the copy' ($out -match 'Unmuted DsmAudioProbe' -and (Probe-State $observer) -eq 'NOT muted' -and -not (Test-Path (Join-Path $custom 'Installed'))) ($out -replace "`r?`n", ' / ')
+    Check 'uninstall unmutes the picks where they play, says what may stay muted, and removes the copy' ($out -match 'Unmuted DsmAudioProbe' -and $out -match 'Where Discord was not playing on a picked device, it may stay muted' -and (Probe-State $observer) -eq 'NOT muted' -and -not (Test-Path (Join-Path $custom 'Installed'))) ($out -replace "`r?`n", ' / ')
 
     # A watcher keeps muting its last picks when settings.txt is deleted. Uninstall must not fall back on
     # devices nobody picked: the watcher is asked to unmute what it muted.
@@ -496,7 +496,7 @@ function Scenario-Setup([string]$device, [string]$observer) {
     Start-Sleep -Milliseconds 1500
     $held = Probe-State $observer
     $out = Run $tests @('uninstall', $lost)
-    Check 'uninstall with settings.txt deleted has the watcher unmute what it was muting, and nothing else' ($held -eq 'muted' -and $out -match 'the watcher unmuted what it had muted' -and (Probe-State $observer) -eq 'NOT muted' -and (Probe-State $observer 'DsmOtherProbe') -eq 'muted') ($out -replace "`r?`n", ' / ')
+    Check 'uninstall with settings.txt deleted has the watcher unmute what it was muting, and nothing else' ($held -eq 'muted' -and $out -match 'the watcher unmuted Discord where it plays on the devices it was muting' -and (Probe-State $observer) -eq 'NOT muted' -and (Probe-State $observer 'DsmOtherProbe') -eq 'muted') ($out -replace "`r?`n", ' / ')
 
     $dead = Join-Path $root 'uninstall-lost-settings-no-watcher'
     Run $tests @('install', $dead, $exePath, '--device', $device, '--app', 'DsmAudioProbe') | Out-Null
@@ -539,7 +539,7 @@ function Scenario-Locks([string[]]$connected) {
     $unplugged = $rows[$connected.Count + 1]
     Check 'every unpick of a connected device waits its own 15 s, not the ones before it' (@($removes | Where-Object { $_.Exit -eq 0 -and $_.Ms -gt 14000 -and $_.Ms -lt 18000 }).Count -eq $connected.Count) (($removes | ForEach-Object { "$($_.Ms) ms" }) -join ', ')
     Check 'a pick behind them is saved at once' ($add.Exit -eq 0 -and $add.Ms -lt 3000 -and $add.Says -match '^Picked') "$($add.Ms) ms, exit $($add.Exit)"
-    Check 'an unpick with nothing to unmute does not wait or warn' ($unplugged.Exit -eq 0 -and $unplugged.Ms -lt 3000 -and $unplugged.Says -match 'nothing to unmute' -and ([IO.File]::ReadAllText($jobs[-1].Out)) -notmatch 'Warning') "$($unplugged.Ms) ms: $($unplugged.Says)"
+    Check 'an unpick with nothing to unmute does not wait or warn' ($unplugged.Exit -eq 0 -and $unplugged.Ms -lt 3000 -and $unplugged.Says -match 'no muted session there right now' -and ([IO.File]::ReadAllText($jobs[-1].Out)) -notmatch 'Warning') "$($unplugged.Ms) ms: $($unplugged.Says)"
     $saved = ([IO.File]::ReadAllLines((Join-Path $dir 'settings.txt')) | Where-Object { $_ -match '^(device|app) =' }) -join ' / '
     Check 'no change was lost' ($saved -eq 'device = Another Made Up Headset / app = DsmAudioProbe') $saved
     if (-not $holder.HasExited) { $holder.Kill() }
@@ -657,7 +657,7 @@ function Scenario-Edges([string]$device) {
     $code = $LASTEXITCODE
     if (-not $holder.HasExited) { $holder.Kill() }
     $saved = ([IO.File]::ReadAllLines((Join-Path $denied 'settings.txt')) | Where-Object { $_ -match '^(device|app) =' }) -join ' / '
-    Check '--remove-device whose unmute may not open the pass lock is saved, warns and says how to unmute' ($code -eq 0 -and $out -match '(?m)^Unpicked: ' -and $out -match 'Warning: could not unmute \(Access to the path .* is denied\.\), so Discord may still be muted there\.' -and $out -match ([regex]::Escape("To unmute it: --unmute --device `"$device`"")) -and $out -notmatch '(?m)^Error:' -and $saved -eq 'app = DsmAudioProbe') ("exit ${code}: " + ($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
+    Check '--remove-device whose unmute may not open the pass lock is saved, warns and says how to unmute' ($code -eq 0 -and $out -match '(?m)^Unpicked: ' -and $out -match 'Warning: could not unmute \(Access to the path .* is denied\.\), so Discord may still be muted there\.' -and $out -match ([regex]::Escape("To unmute it, while Discord plays there: --unmute --device `"$device`"")) -and $out -notmatch '(?m)^Error:' -and $saved -eq 'app = DsmAudioProbe') ("exit ${code}: " + ($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
 
     Write-Host "`n== Edges: settings.txt deleted =="
     $deleted = New-Copy 'edge-deleted' @('device = Made Up Headset', 'app = DsmAudioProbe')

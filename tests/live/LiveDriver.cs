@@ -209,6 +209,22 @@ namespace DiscordStreamMute.Tests
             Press("Resume muting");
             Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
 
+            // The watcher has kept the probe muted on the device, so it ends that mute once the device is let go.
+            End(probe);
+            Row().DoDefault();
+            ui = Until(delegate { return Status().StartsWith("Not set up. ") && !Saved().Contains("device = " + device); }, 3 * Second);
+            probe = Start(Path.Combine(folder, appA + ".exe"), "");
+            opened = null;
+            Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
+            ms = Until(delegate { return Muted(appA) == false; }, 7 * Second);
+            Thread.Sleep(Second);
+            stays = Muted(appA) == false;
+            Check("unticked while the probe is closed, its next session on that device opens muted and the watcher unmutes it within a few seconds",
+                ui >= 0 && ms >= 0 && ms < 6 * Second && stays,
+                "unpicked after " + ui + " ms; the new session opened " + (opened == true ? "muted" : opened == false ? "not muted" : "nowhere") + ", read not muted " + ms + " ms later, and still a second after: " + stays + "\nlog: " + LastLogged("Unmuted " + appA));
+            Row().DoDefault();
+            Until(delegate { return Muted(appA) == true && Status().StartsWith("On. ") && RowIs(true, "Muted"); }, 3 * Second);
+
             Section("Add app and Remove app");
             Process second = Start(Path.Combine(folder, appB + ".exe"), "");
             Until(delegate { return Muted(appB) == false; }, 5 * Second);
