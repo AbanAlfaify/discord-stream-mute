@@ -277,7 +277,7 @@ namespace DiscordStreamMute
                     o.AppendLine("The watcher is running, but muting is not working. --status shows the log.");
                     return 1;
                 case WatcherStatus.NotResponding:
-                    o.AppendLine("The watcher is not responding. --stop ends it.");
+                    o.AppendLine("The watcher is not responding. --stop ends it. One that was started as administrator answers only an administrator terminal.");
                     return 1;
                 default:
                     o.AppendLine("The watcher is not running.");
@@ -295,7 +295,7 @@ namespace DiscordStreamMute
                 case WatcherStatus.Muting: state = "running, muting"; break;
                 case WatcherStatus.Paused: state = "running, paused: nothing is muted until --resume or the next sign-in"; break;
                 case WatcherStatus.Failing: state = "running, not working: the log below says why"; break;
-                case WatcherStatus.NotResponding: state = "not responding: --stop ends it"; break;
+                case WatcherStatus.NotResponding: state = "not responding: --stop ends it (from an administrator terminal, if it was started as administrator)"; break;
                 default: state = "not running"; break;
             }
             o.AppendLine("Watcher:      " + state + Memory(WatcherLink.ProcessId(me)));
