@@ -76,7 +76,7 @@ namespace DiscordStreamMute
                 case CommandProblemKind.NotEnded:
                     // It says the command changed nothing, and why. Once what the
                     // command was about, or what it depended on, has changed,
-                    // that is about a window that is gone.
+                    // the notice describes a state that is over.
                     string facts = Facts(problemCommand, s);
                     if (problemFacts == null) problemFacts = facts;
                     return facts == problemFacts;
