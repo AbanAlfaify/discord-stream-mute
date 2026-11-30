@@ -201,6 +201,62 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        // An unpick that waited 15 s for a watcher stuck in a pass says the watcher may mute once more, and
+        // that is over once the device is picked again outside the window.
+        private static void WorldWatcherBusyEndsWhenPickedAgain()
+        {
+            string device = AnyDevice();
+            if (device == null)
+            {
+                Console.WriteLine("      skipped: this PC has no active playback device");
+                return;
+            }
+            using (ScratchCopy copy = new ScratchCopy("device = " + device, "app = {app}"))
+            using (new MutexHolder("Local\\" + DiscordStreamMute.App.Name + ".Pass" + copy.Instance.Scope))
+            {
+                Snapshot s;
+                copy.Show(out s);
+                copy.World.Do(Command.Unpick(device));
+                WindowView v = copy.Show(out s);
+                Equal("Discord Stream Mute was busy and may have muted Discord there once more. If you cannot hear it, unmute Discord in the volume mixer.", v.Status.Sub,
+                    "an unpick that met a busy watcher says it may mute once more");
+                copy.Show(out s);
+                True(s.CommandProblem != null && s.CommandProblem.Kind == CommandProblemKind.WatcherBusy, "and keeps saying so while the device stays unpicked: " + Problem(s));
+                // As --add-device does.
+                copy.Write("device = " + device, "app = {app}");
+                v = copy.Show(out s);
+                True(s.CommandProblem == null, "once the device is picked again outside the window, the notice is gone: " + Problem(s) + ", " + v.Status.Headline);
+            }
+        }
+
+        // An unpick whose unmute did not run says Discord may still be muted there. Once the row reads Not muted,
+        // that is over. This process plays silence, and the copy's app is this process, so the row has a session.
+        private static void WorldNotUnmutedEndsWhenNotMuted()
+        {
+            using (Silence silence = new Silence())
+            {
+                if (silence.Device == null)
+                {
+                    Console.WriteLine("      skipped: this process got no audio session to stand in for Discord");
+                    return;
+                }
+                using (ScratchCopy copy = new ScratchCopy("device = " + silence.Device, "app = " + Silence.App))
+                {
+                    Snapshot s;
+                    copy.Show(out s);
+                    FailAudio(delegate { return !copy.Saved().Contains("device = " + silence.Device); });
+                    copy.World.Do(Command.Unpick(silence.Device));
+                    s = copy.World.Read();
+                    True(s.CommandProblem != null && s.CommandProblem.Kind == CommandProblemKind.NotUnmuted, "the unpick's unmute did not run: " + Problem(s));
+                    Audio.WalkHook = null;
+                    WindowView v = copy.Show(out s);
+                    DeviceSnapshot row = s.Devices.Find(delegate(DeviceSnapshot d) { return d.PickName == silence.Device; });
+                    True(row != null && row.Audio == DiscordAudio.NotMuted, "the row reads Not muted: " + (row == null ? "no row" : row.Audio.ToString()));
+                    True(s.CommandProblem == null, "so the notice that it may still be muted is gone: " + Problem(s) + ", " + v.Status.Headline);
+                }
+            }
+        }
+
         // A refused pause whose first read after it cannot use Windows audio. Whether the watcher paused does not
         // depend on audio or settings.txt, so that read judges it too, and the notice is there once audio is back.
         private static void WorldFailedPauseSurvivesABadRead()
@@ -513,6 +569,89 @@ namespace DiscordStreamMute.Tests
             {
                 stop = true;
                 thread.Join();
+            }
+        }
+
+        // Silence played by this process on the default playback device, so a copy whose app is this process
+        // has a real audio session to read. Nothing here mutes or unmutes it.
+        private sealed class Silence : IDisposable
+        {
+            public static readonly string App = System.Diagnostics.Process.GetCurrentProcess().ProcessName;
+
+            // Where the session plays, or null when none showed up.
+            public readonly string Device;
+            private readonly IntPtr wave, samples, header;
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct WAVEFORMATEX
+            {
+                public ushort wFormatTag, nChannels;
+                public uint nSamplesPerSec, nAvgBytesPerSec;
+                public ushort nBlockAlign, wBitsPerSample, cbSize;
+            }
+
+            [StructLayout(LayoutKind.Sequential)]
+            private struct WAVEHDR
+            {
+                public IntPtr lpData;
+                public uint dwBufferLength, dwBytesRecorded;
+                public IntPtr dwUser;
+                public uint dwFlags, dwLoops;
+                public IntPtr lpNext, reserved;
+            }
+
+            [DllImport("winmm.dll")] private static extern int waveOutOpen(out IntPtr device, uint deviceId, ref WAVEFORMATEX format, IntPtr callback, IntPtr instance, uint flags);
+            [DllImport("winmm.dll")] private static extern int waveOutPrepareHeader(IntPtr device, IntPtr header, int size);
+            [DllImport("winmm.dll")] private static extern int waveOutUnprepareHeader(IntPtr device, IntPtr header, int size);
+            [DllImport("winmm.dll")] private static extern int waveOutWrite(IntPtr device, IntPtr header, int size);
+            [DllImport("winmm.dll")] private static extern int waveOutReset(IntPtr device);
+            [DllImport("winmm.dll")] private static extern int waveOutClose(IntPtr device);
+
+            public Silence()
+            {
+                WAVEFORMATEX format = new WAVEFORMATEX();
+                format.wFormatTag = 1;
+                format.nChannels = 2;
+                format.nSamplesPerSec = 48000;
+                format.wBitsPerSample = 16;
+                format.nBlockAlign = 4;
+                format.nAvgBytesPerSec = 48000 * 4;
+                // 0xFFFFFFFF = WAVE_MAPPER, the default playback device
+                if (waveOutOpen(out wave, 0xFFFFFFFF, ref format, IntPtr.Zero, IntPtr.Zero, 0) != 0) return;
+
+                int length = (int)format.nAvgBytesPerSec;
+                samples = Marshal.AllocHGlobal(length);
+                for (int i = 0; i < length; i += 4) Marshal.WriteInt32(samples, i, 0);
+                WAVEHDR loop = new WAVEHDR();
+                loop.lpData = samples;
+                loop.dwBufferLength = (uint)length;
+                loop.dwFlags = 4 | 8; // WHDR_BEGINLOOP | WHDR_ENDLOOP
+                loop.dwLoops = 0xFFFFFFFF;
+                header = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(WAVEHDR)));
+                Marshal.StructureToPtr(loop, header, false);
+                if (waveOutPrepareHeader(wave, header, Marshal.SizeOf(typeof(WAVEHDR))) != 0 || waveOutWrite(wave, header, Marshal.SizeOf(typeof(WAVEHDR))) != 0) return;
+
+                Settings mine = new Settings();
+                mine.Devices.Add("*");
+                mine.Apps.Add(App);
+                for (int waited = 0; waited < 3000 && Device == null; waited += 50)
+                {
+                    foreach (SessionInfo s in Audio.Scan(mine, Audio.ActionReport))
+                    {
+                        if (s.TargetApp && s.ProcessId == (uint)System.Diagnostics.Process.GetCurrentProcess().Id) Device = s.Device;
+                    }
+                    if (Device == null) Thread.Sleep(50);
+                }
+            }
+
+            public void Dispose()
+            {
+                if (wave == IntPtr.Zero) return;
+                waveOutReset(wave);
+                if (header != IntPtr.Zero) waveOutUnprepareHeader(wave, header, Marshal.SizeOf(typeof(WAVEHDR)));
+                waveOutClose(wave);
+                if (header != IntPtr.Zero) Marshal.FreeHGlobal(header);
+                if (samples != IntPtr.Zero) Marshal.FreeHGlobal(samples);
             }
         }
 
