@@ -14,11 +14,12 @@ namespace DiscordStreamMute
         private readonly Instance instance;
         private readonly string version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 
-        // What the last command did not do, the command, and the facts it is
-        // about as the first read after it found them (see Holds).
+        // What a command did not do, the command, and the facts it is about
+        // as the first read after it found them (see Holds).
         private CommandProblem problem;
         private Command problemCommand;
         private string problemFacts;
+        private bool factsTaken;
 
         // The last settings and rows that could be read. They are shown while
         // settings.txt or Windows audio cannot be, so the rows keep their
@@ -60,8 +61,9 @@ namespace DiscordStreamMute
             return s;
         }
 
-        // A notice stays until the next command, or until a read shows that
-        // what it says is no longer so. The one rule for each kind of notice.
+        // The one rule for each kind of notice: whether this read still shows
+        // what it says. A notice also ends with the next command, except one
+        // about the watcher (see GivesWayTo).
         private bool Holds(Snapshot s)
         {
             switch (problem.Kind)
@@ -72,33 +74,63 @@ namespace DiscordStreamMute
                     {
                         return s.SavedDevices.Exists(delegate(string saved) { return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase); });
                     });
-                case CommandProblemKind.Failed:
+                case CommandProblemKind.NotUnmuted:
+                case CommandProblemKind.WatcherBusy:
+                    // It says that what was unpicked or removed may still be
+                    // muted. Picked or listed again, or not muted there now,
+                    // it is over.
+                    if (problem.App != null) return !Listed(s.Apps, problem.App);
+                    return !Audio.MatchesAny(s.SavedDevices, problem.Device) && !s.Devices.Exists(delegate(DeviceSnapshot row)
+                    {
+                        return string.Equals(row.PickName, problem.Device, StringComparison.OrdinalIgnoreCase) && row.Audio == DiscordAudio.NotMuted;
+                    });
                 case CommandProblemKind.NotEnded:
-                    // It says the command changed nothing, and why. Once what the
-                    // command was about, or what it depended on, has changed,
-                    // the notice describes a state that is over.
-                    string facts = Facts(problemCommand, s);
-                    if (problemFacts == null) problemFacts = facts;
-                    return facts == problemFacts;
+                    // It is about the watcher: it holds while the watcher's
+                    // status is the one the first read found.
+                    return Unchanged(Facts(problemCommand, s));
                 default:
-                    // What may still be muted stays so.
-                    return true;
+                    // Failed: the command changed nothing, and why. Only a read
+                    // that could use settings.txt and Windows audio judges it.
+                    // Once what the command was about has changed, or what the
+                    // first read could not use can be used, it is over.
+                    return Unchanged(s.SettingsProblem == null && s.AudioProblem == null ? Facts(problemCommand, s) : null);
             }
         }
 
-        // What a command is about, as a read shows it: what it was to change,
-        // and what it depends on.
+        // Whether the next command's outcome takes the notice's place. One
+        // about the watcher gives way only to the next try to start it:
+        // until then the watcher's status decides (see Holds).
+        private bool GivesWayTo(Command next)
+        {
+            return problem == null || problem.Kind != CommandProblemKind.NotEnded
+                || next.Kind == CommandKind.RestartWatcher || next.Kind == CommandKind.StartWatcher;
+        }
+
+        // True while the facts are those the first read after the command
+        // found. Null facts are a read that cannot judge: it keeps the notice,
+        // and as the first read it makes the next read that can judge end it.
+        private bool Unchanged(string facts)
+        {
+            if (!factsTaken)
+            {
+                problemFacts = facts;
+                factsTaken = true;
+                return true;
+            }
+            return facts == null || facts == problemFacts;
+        }
+
+        // What a command was to change, as a read shows it.
         private static string Facts(Command command, Snapshot s)
         {
-            string usable = "settings " + (s.SettingsProblem == null) + ", audio " + (s.AudioProblem == null);
             switch (command.Kind)
             {
                 case CommandKind.Pick:
                 case CommandKind.Unpick:
-                    return usable + ", picked " + Audio.MatchesAny(s.SavedDevices, command.Text);
+                    return "picked " + Audio.MatchesAny(s.SavedDevices, command.Text);
                 case CommandKind.AddApp:
                 case CommandKind.RemoveApp:
-                    return usable + ", muted " + s.Apps.Exists(delegate(string app) { return string.Equals(app, command.Text, StringComparison.OrdinalIgnoreCase); });
+                    return "listed " + Listed(s.Apps, command.Text);
                 case CommandKind.StartWithWindows:
                     return "starts with Windows " + s.StartsWithWindows;
                 case CommandKind.OpenLog:
@@ -108,6 +140,11 @@ namespace DiscordStreamMute
                     // Pause, Resume and each kind of Try again.
                     return "watcher " + s.Watcher;
             }
+        }
+
+        private static bool Listed(List<string> apps, string app)
+        {
+            return apps.Exists(delegate(string listed) { return string.Equals(listed, app, StringComparison.OrdinalIgnoreCase); });
         }
 
         // Null when settings now holds the file's contents. Never writes: a
@@ -215,15 +252,19 @@ namespace DiscordStreamMute
 
         public void Do(Command command)
         {
-            problemCommand = command;
-            problemFacts = null;
-            try { problem = Run(command); }
+            CommandProblem found;
+            try { found = Run(command); }
             catch (Exception ex)
             {
-                problem = new CommandProblem();
-                problem.Kind = CommandProblemKind.Failed;
-                problem.Message = ex.Message;
+                found = new CommandProblem();
+                found.Kind = CommandProblemKind.Failed;
+                found.Message = ex.Message;
             }
+            if (!GivesWayTo(command)) return;
+            problem = found;
+            problemCommand = command;
+            problemFacts = null;
+            factsTaken = false;
             if (problem == null) return;
             if (command.Kind == CommandKind.Pick || command.Kind == CommandKind.Unpick) problem.Device = command.Text;
             if (command.Kind == CommandKind.AddApp || command.Kind == CommandKind.RemoveApp) problem.App = command.Text;
@@ -284,10 +325,11 @@ namespace DiscordStreamMute
                 found.Kind = CommandProblemKind.StillCovered;
                 found.Patterns = new List<string>(result.CoveredBy);
             }
-            else if (result.UnmuteProblem != null)
+            else if (result.UnmuteFailure != null)
             {
                 found.Kind = CommandProblemKind.NotUnmuted;
-                found.Message = result.UnmuteProblem;
+                found.Message = result.UnmuteFailure.Message;
+                found.AudioDown = Audio.DidNotAnswer(result.UnmuteFailure);
             }
             else if (result.WatcherBusy) found.Kind = CommandProblemKind.WatcherBusy;
             else return null;

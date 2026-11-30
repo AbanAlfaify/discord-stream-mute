@@ -103,7 +103,8 @@ namespace DiscordStreamMute
         WatcherBusy,
 
         // An unpick, or an app's removal, was saved, and the unmute after it
-        // could not run. Message says why.
+        // could not run. AudioDown when Windows audio did not answer, else
+        // Message says what stopped it.
         NotUnmuted,
 
         // Try again found the watcher not responding and could not end it,
@@ -124,6 +125,7 @@ namespace DiscordStreamMute
         public string App;
         public List<string> Patterns = new List<string>();
         public string Message;
+        public bool AudioDown;
     }
 
     // Everything the window knows at one instant. Immutable once built.
@@ -137,8 +139,8 @@ namespace DiscordStreamMute
         // Null when settings.txt was readable.
         public string SettingsProblem;
 
-        // Null unless the last command did not do what was asked, and no
-        // read since has shown that this is over.
+        // Null unless a command did not do what was asked, and no read or
+        // command since has shown that this is over (see LiveWorld.Holds).
         public CommandProblem CommandProblem;
 
         // Windows' order, then saved patterns that match nothing.

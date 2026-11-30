@@ -210,6 +210,13 @@ namespace DiscordStreamMute
         // playback devices, and may throw to make Windows audio fail there.
         internal static Action WalkHook = null;
 
+        // Whether an exception from a walk over the playback devices means
+        // that Windows audio did not answer, and not some other failure.
+        public static bool DidNotAnswer(Exception ex)
+        {
+            return ex is COMException || ex is InvalidCastException;
+        }
+
         private static void ForEachRenderDevice(DeviceVisitor visit)
         {
             if (WalkHook != null) WalkHook();

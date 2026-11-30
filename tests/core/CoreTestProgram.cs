@@ -124,7 +124,7 @@ namespace DiscordStreamMute
                     return Suspend(int.Parse(args[1]), args[0] == "suspend");
                 case "app":
                     PickResult picked = AppPicker.SetPicked(copy, args[2], args[1] == "add");
-                    Console.WriteLine(picked.Outcome + (picked.WatcherBusy ? " (watcher busy)" : "") + (picked.UnmuteProblem != null ? " (not unmuted: " + picked.UnmuteProblem + ")" : ""));
+                    Console.WriteLine(picked.Outcome + (picked.WatcherBusy ? " (watcher busy)" : "") + (picked.UnmuteFailure != null ? " (not unmuted: " + picked.UnmuteFailure.Message + ")" : ""));
                     foreach (SessionInfo s in picked.Unmuted) Console.WriteLine("unmuted " + s.App + " on " + s.Device);
                     return 0;
                 case "install":

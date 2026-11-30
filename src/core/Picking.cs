@@ -48,11 +48,11 @@ namespace DiscordStreamMute
         // unmutes it again.
         public bool WatcherBusy;
 
-        // After an unpick, or an app's removal: why the unmute that follows
-        // the save could not run, such as Windows audio not answering. Null
-        // when it ran. The change itself is saved, and what was muted may
-        // still be.
-        public string UnmuteProblem;
+        // After an unpick, or an app's removal: what stopped the unmute that
+        // follows the save, such as Windows audio not answering (see
+        // Audio.DidNotAnswer). Null when it ran. The change itself is saved,
+        // and what was muted may still be.
+        public Exception UnmuteFailure;
     }
 
     // Everything a device picker UI calls. All of it does COM and file work,
@@ -144,7 +144,7 @@ namespace DiscordStreamMute
         // by then, and every later one reads the new file. A pass that is
         // still running after UnpickWaitMs is not waited for any longer, and
         // the result says so. Nothing after the save throws: the unpick went
-        // through, and an unmute that could not run is in UnmuteProblem.
+        // through, and an unmute that could not run is in UnmuteFailure.
         private static PickResult Unpick(Instance instance, string text)
         {
             PickResult result = new PickResult();
@@ -202,7 +202,7 @@ namespace DiscordStreamMute
                     if (s.Changed) result.Unmuted.Add(s);
                 }
             }
-            catch (Exception ex) { result.UnmuteProblem = ex.Message; }
+            catch (Exception ex) { result.UnmuteFailure = ex; }
             finally
             {
                 if (locked) instance.PassLock.Exit();
@@ -255,7 +255,7 @@ namespace DiscordStreamMute
             });
             if (result.Outcome != PickOutcome.Unpicked) return result;
             try { Unmute(instance, saved, app, result); }
-            catch (Exception ex) { result.UnmuteProblem = ex.Message; }
+            catch (Exception ex) { result.UnmuteFailure = ex; }
             return result;
         }
 

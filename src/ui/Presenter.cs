@@ -501,13 +501,16 @@ namespace DiscordStreamMute
                 return View(StatusKind.CheckThis, "Check this", name + " is unpicked.",
                     "Discord Stream Mute was busy and may have muted Discord there once more. If you cannot hear it, unmute Discord in the volume mixer.",
                     primary, secondary, null);
+            string reason = (problem.Message ?? "").TrimEnd('.');
             if (problem.Kind == CommandProblemKind.NotUnmuted && problem.App != null)
-                return View(StatusKind.CheckThis, "Check this", problem.App + " is removed.",
-                    "Windows audio did not answer, so " + problem.App + " may still be muted. If you cannot hear it once audio is back, unmute it in the volume mixer.",
+                return View(StatusKind.CheckThis, "Check this", problem.App + " is removed.", problem.AudioDown
+                    ? "Windows audio did not answer, so " + problem.App + " may still be muted. If you cannot hear it once audio is back, unmute it in the volume mixer."
+                    : "The unmute did not run (" + reason + "), so " + problem.App + " may still be muted. If you cannot hear it, unmute it in the volume mixer.",
                     primary, secondary, null);
             if (problem.Kind == CommandProblemKind.NotUnmuted)
-                return View(StatusKind.CheckThis, "Check this", name + " is unpicked.",
-                    "Windows audio did not answer, so Discord may still be muted there. If you cannot hear it once audio is back, unmute Discord in the volume mixer.",
+                return View(StatusKind.CheckThis, "Check this", name + " is unpicked.", problem.AudioDown
+                    ? "Windows audio did not answer, so Discord may still be muted there. If you cannot hear it once audio is back, unmute Discord in the volume mixer."
+                    : "The unmute did not run (" + reason + "), so Discord may still be muted there. If you cannot hear it, unmute Discord in the volume mixer.",
                     primary, secondary, null);
             return View(StatusKind.CheckThis, "Check this", "That change did not go through.", problem.Message ?? "", primary, secondary, openLog);
         }

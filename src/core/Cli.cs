@@ -259,11 +259,11 @@ namespace DiscordStreamMute
                 case PickOutcome.StillCovered:
                     if (entries.Length > 0) o.AppendLine("Unpicked: " + entries);
                     foreach (SessionInfo s in result.Unmuted) o.AppendLine("    unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
-                    if (result.Outcome == PickOutcome.Unpicked && result.Unmuted.Count == 0 && !result.WatcherBusy && result.UnmuteProblem == null) o.AppendLine("    nothing to unmute");
-                    if (result.UnmuteProblem != null)
+                    if (result.Outcome == PickOutcome.Unpicked && result.Unmuted.Count == 0 && !result.WatcherBusy && result.UnmuteFailure == null) o.AppendLine("    nothing to unmute");
+                    if (result.UnmuteFailure != null)
                     {
-                        o.AppendLine("Warning: could not unmute (" + result.UnmuteProblem + "), so Discord may still be muted there.");
-                        o.AppendLine("    Once Windows audio answers: --unmute --device \"" + name + "\"");
+                        o.AppendLine("Warning: could not unmute (" + result.UnmuteFailure.Message + "), so Discord may still be muted there.");
+                        o.AppendLine((Audio.DidNotAnswer(result.UnmuteFailure) ? "    Once Windows audio answers: " : "    To unmute it: ") + "--unmute --device \"" + name + "\"");
                     }
                     if (result.Outcome == PickOutcome.StillCovered)
                     {

@@ -229,6 +229,7 @@ namespace DiscordStreamMute.Tests
                 c.CommandProblem.Patterns = new List<string>(s.CommandProblem.Patterns);
                 c.CommandProblem.Message = s.CommandProblem.Message;
                 c.CommandProblem.App = s.CommandProblem.App;
+                c.CommandProblem.AudioDown = s.CommandProblem.AudioDown;
             }
             foreach (DeviceSnapshot d in s.Devices)
             {

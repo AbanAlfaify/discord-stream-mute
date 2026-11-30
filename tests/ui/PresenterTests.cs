@@ -55,6 +55,8 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: an app removal while Windows audio fails after the save", WorldRemoveAppWhileAudioFails);
             Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
             Test("LiveWorld: a failed tick is not shown once settings.txt is fixed", WorldFailedPickOutlivesItsCause);
+            Test("LiveWorld: a read that cannot use audio or settings.txt neither keeps nor ends a failed tick's notice", WorldFailedPickSurvivesABadRead);
+            Test("LiveWorld: an unpick or removal that may still be muted is not shown once it is picked again", WorldNotUnmutedEndsWhenPickedAgain);
             Test("LiveWorld: a refused pause is not shown once the watcher is paused", WorldFailedPauseOutlivesItsCause);
             Test("LiveWorld: a saved wildcard when audio fails on the first read", WorldWildcardWhileAudioFailsAtOpen);
             Test("LiveWorld: Try again on a watcher it cannot end", WorldWatcherThatCannotBeEnded);
@@ -366,6 +368,7 @@ namespace DiscordStreamMute.Tests
             FixtureWorld notUnmuted = FixtureWorld.Create("on");
             notUnmuted.Model.CommandProblem = new CommandProblem();
             notUnmuted.Model.CommandProblem.Kind = CommandProblemKind.NotUnmuted;
+            notUnmuted.Model.CommandProblem.AudioDown = true;
             notUnmuted.Model.CommandProblem.Device = FixtureWorld.WaveXlr;
             Status(Show(notUnmuted, new RowLedger(), false), "Check this", "Elgato Wave:XLR is unpicked.",
                 "Windows audio did not answer, so Discord may still be muted there. If you cannot hear it once audio is back, unmute Discord in the volume mixer.",
@@ -375,9 +378,22 @@ namespace DiscordStreamMute.Tests
             notUnmutedApp.Model.Apps.Remove("obs64");
             notUnmutedApp.Model.CommandProblem = new CommandProblem();
             notUnmutedApp.Model.CommandProblem.Kind = CommandProblemKind.NotUnmuted;
+            notUnmutedApp.Model.CommandProblem.AudioDown = true;
             notUnmutedApp.Model.CommandProblem.App = "obs64";
             Status(Show(notUnmutedApp, new RowLedger(), false), "Check this", "obs64 is removed.",
                 "Windows audio did not answer, so obs64 may still be muted. If you cannot hear it once audio is back, unmute it in the volume mixer.",
+                null, "Pause muting", null);
+
+            // Something other than Windows audio stopped the unmute: the notice gives that reason.
+            notUnmutedApp.Model.CommandProblem.AudioDown = false;
+            notUnmutedApp.Model.CommandProblem.Message = "Access to the path 'DiscordStreamMute.Pass' is denied.";
+            Status(Show(notUnmutedApp, new RowLedger(), false), "Check this", "obs64 is removed.",
+                "The unmute did not run (Access to the path 'DiscordStreamMute.Pass' is denied), so obs64 may still be muted. If you cannot hear it, unmute it in the volume mixer.",
+                null, "Pause muting", null);
+            notUnmuted.Model.CommandProblem.AudioDown = false;
+            notUnmuted.Model.CommandProblem.Message = "Access to the path 'DiscordStreamMute.Pass' is denied.";
+            Status(Show(notUnmuted, new RowLedger(), false), "Check this", "Elgato Wave:XLR is unpicked.",
+                "The unmute did not run (Access to the path 'DiscordStreamMute.Pass' is denied), so Discord may still be muted there. If you cannot hear it, unmute Discord in the volume mixer.",
                 null, "Pause muting", null);
 
             FixtureWorld failed = FixtureWorld.Create("on");

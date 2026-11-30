@@ -163,6 +163,80 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        // A notice that something may still be muted ends once it is picked or listed again outside the window.
+        private static void WorldNotUnmutedEndsWhenPickedAgain()
+        {
+            string device = AnyDevice();
+            if (device == null)
+            {
+                Console.WriteLine("      skipped: this PC has no active playback device");
+                return;
+            }
+            using (ScratchCopy copy = new ScratchCopy("device = " + device, "app = {app}"))
+            {
+                Snapshot s;
+                copy.Show(out s);
+                FailAudio(delegate { return !copy.Saved().Contains("device = " + device); });
+                copy.World.Do(Command.Unpick(device));
+                Audio.WalkHook = null;
+                WindowView v = copy.Show(out s);
+                True(v.Status.Headline.EndsWith(" is unpicked."), "the unpick whose unmute could not run says so: " + v.Status.Headline);
+                copy.Show(out s);
+                True(s.CommandProblem != null, "and keeps saying so while the device stays unpicked");
+                // As --add-device does.
+                copy.Write("device = " + device, "app = {app}");
+                v = copy.Show(out s);
+                True(s.CommandProblem == null, "once the device is picked again outside the window, the notice is gone: " + Problem(s) + ", " + v.Status.Headline);
+            }
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}", "app = {app}B"))
+            {
+                copy.World.Read();
+                FailAudio(delegate { return !copy.Saved().Contains("app = " + copy.App + "B"); });
+                copy.World.Do(Command.App(copy.App + "B", false));
+                Audio.WalkHook = null;
+                Snapshot s;
+                WindowView v = copy.Show(out s);
+                Equal(copy.App + "B is removed.", v.Status.Headline, "the removal whose unmute could not run says so");
+                copy.Write("device = " + FakeDevice, "app = {app}", "app = {app}B");
+                v = copy.Show(out s);
+                True(s.CommandProblem == null, "once the app is listed again outside the window, the notice is gone: " + Problem(s) + ", " + v.Status.Headline);
+            }
+        }
+
+        // One read that cannot use Windows audio or settings.txt neither keeps nor ends a failed tick's notice.
+        private static void WorldFailedPickSurvivesABadRead()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            {
+                copy.World.Read();
+                File.SetAttributes(copy.Instance.SettingsPath, FileAttributes.ReadOnly);
+                try
+                {
+                    copy.World.Do(Command.Pick(OtherDevice));
+                    Snapshot s = copy.World.Read();
+                    True(Failed(s), "a tick that cannot be saved fails: " + Problem(s));
+                    FailAudio(delegate { return true; });
+                    s = copy.World.Read();
+                    True(s.AudioProblem != null && Failed(s), "a read while Windows audio fails keeps the notice: " + Problem(s));
+                    Audio.WalkHook = null;
+                    WindowView v = copy.Show(out s);
+                    Equal("That change did not go through.", v.Status.Headline, "once audio is back the notice is still shown, since the file is still read-only");
+                    using (new FileStream(copy.Instance.SettingsPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    {
+                        s = copy.World.Read();
+                        True(s.SettingsProblem != null && Failed(s), "a read that cannot open settings.txt keeps it too: " + Problem(s));
+                    }
+                    v = copy.Show(out s);
+                    Equal("That change did not go through.", v.Status.Headline, "and so does the next read that can");
+                    File.SetAttributes(copy.Instance.SettingsPath, FileAttributes.Normal);
+                    copy.Write("device = " + FakeDevice, "device = " + OtherDevice, "app = {app}");
+                    v = copy.Show(out s);
+                    True(s.CommandProblem == null, "once the device is picked some other way, the notice is gone: " + Problem(s));
+                }
+                finally { File.SetAttributes(copy.Instance.SettingsPath, FileAttributes.Normal); }
+            }
+        }
+
         private static void WorldFailedPickOutlivesItsCause()
         {
             using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
@@ -244,6 +318,14 @@ namespace DiscordStreamMute.Tests
                 Status(v, "Not working", "Discord Stream Mute is not responding.",
                     "It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.",
                     null, null, "Open log");
+                // Open log runs the same way, but opens the log on screen.
+                foreach (Command other in new Command[] { Command.Of(CommandKind.ScanNow), Command.Pick(OtherDevice), Command.Unpick(OtherDevice) })
+                {
+                    copy.World.Do(other);
+                    v = copy.Show(out s, false);
+                    Equal("It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.", v.Status.Sub,
+                        "after " + other + " the window still says Try again could not end it, and offers no Try again");
+                }
                 holder.Dispose();
                 v = copy.Show(out s, false);
                 Equal("Discord Stream Mute is not running.", v.Status.Headline, "once it is gone the window says so, and the notice with it");

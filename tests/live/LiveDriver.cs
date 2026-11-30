@@ -229,10 +229,11 @@ namespace DiscordStreamMute.Tests
             Check("an unpick that finds the watcher busy for 15 s still unmutes, and says the watcher may mute once more",
                 ui > 14 * Second && ui < 19 * Second && Muted(appA) == false && RowIs(false, "Not muted"), "after " + ui + " ms: " + Status() + "\n" + Describe(Row()));
             End(holder);
-            Row().DoDefault();
+            // As --add-device does, outside the window.
+            WriteSettings(device, appA);
             ms = Until(delegate { return Muted(appA) == true; }, 3 * Second);
             ui = Until(delegate { return Status().StartsWith("On. ") && RowIs(true, "Muted"); }, 3 * Second);
-            Check("ticking it again clears the notice and mutes", ms >= 0 && ui >= 0, "probe muted after " + ms + " ms; " + Status());
+            Check("picking it again outside the window clears the notice and mutes", ms >= 0 && ui >= 0, "probe muted after " + ms + " ms; window after " + ui + " ms: " + Status());
 
             Section("A watcher whose passes fail (the test build's watcher, forced)");
             int real = WatcherLink.ProcessId(copy);
