@@ -42,6 +42,7 @@ namespace DiscordStreamMute.Tests
         private LiveWindow window;
         private Process windowProcess;
         private int failures;
+        private int notChecked;
 
         [STAThread]
         private static int Main(string[] args)
@@ -70,8 +71,9 @@ namespace DiscordStreamMute.Tests
             driver.Check("nothing from the scratch copy is left running", left.Count == 0, string.Join(", ", left.ToArray()));
 
             Console.WriteLine();
-            Console.WriteLine(driver.failures == 0 ? "Live: every check held." : "Live: " + driver.failures + " check(s) FAILED.");
-            return driver.failures == 0 ? 0 : 1;
+            if (driver.failures == 0 && driver.notChecked == 0) Console.WriteLine("Live: every check held.");
+            else Console.WriteLine("Live: " + driver.failures + " check(s) FAILED, " + driver.notChecked + " not checked.");
+            return driver.failures == 0 && driver.notChecked == 0 ? 0 : 1;
         }
 
         // The window's memory while nobody touches it: the scenarios read
@@ -114,6 +116,28 @@ namespace DiscordStreamMute.Tests
             if (!ok) failures++;
             Console.WriteLine((ok ? "PASS  " : "FAIL  ") + name);
             if (!string.IsNullOrEmpty(evidence)) Console.WriteLine("        " + evidence.Replace("\n", "\n        "));
+        }
+
+        // A check whose premise never held, so it proves nothing either way.
+        // The run does not pass with one.
+        private void NotChecked(string name, string evidence)
+        {
+            notChecked++;
+            Console.WriteLine("NOT CHECKED  " + name);
+            Console.WriteLine("        " + evidence.Replace("\n", "\n        "));
+        }
+
+        private static string Opened(bool? muted)
+        {
+            return muted == true ? "muted" : muted == false ? "not muted" : "no session";
+        }
+
+        // The watcher's log line for unmuting this probe's session on the
+        // event of the session opening, or null.
+        private string SessionEventUnmute(Process probe)
+        {
+            string line = LastLogged("Unmuted " + appA + " \\(pid " + probe.Id + "\\) on .*\\[session event");
+            return line == "(nothing)" ? null : line;
         }
 
         private void Scenarios()
@@ -174,21 +198,44 @@ namespace DiscordStreamMute.Tests
                 "probe muted " + ms + " ms after the click; window after " + ui + " ms: " + Status() + "\nlog: " + LastLogged("Tray icon"));
 
             // Windows keeps a session's mute for each exe and device, and applies it to the app's next session
-            // there. Each step below closes the probe, so the next session of it opens muted.
+            // there. Each step below closes the probe, so the next session of it opens muted. The driver's first
+            // read races the watcher, so the watcher's own unmute of that session, logged on the event of its
+            // opening, is what shows that it opened muted. When Windows opened it not muted, the step is set up
+            // again a few times, and then reported as not checked.
             Section("Mutes Windows keeps");
-            End(probe);
-            Press("Pause muting");
-            ui = Until(delegate { return Status().StartsWith("Paused. ") && Watcher() == WatcherStatus.Paused; }, 3 * Second);
-            probe = Start(Path.Combine(folder, appA + ".exe"), "");
+            const int Tries = 3;
+            string name = "paused with the probe closed, its next session on the picked device opens muted and the watcher unmutes it within a few seconds";
+            string unmute = null, evidence = null;
             bool? opened = null;
-            Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
-            ms = Until(delegate { return Muted(appA) == false; }, 5 * Second);
-            Thread.Sleep(Second);
-            bool stays = Muted(appA) == false;
-            int row = Until(delegate { return RowIs(true, "Paused") && Status() == "Paused. Discord is not muted anywhere. Your playback device will be muted again when you resume, or the next time you sign in."; }, 3 * Second);
-            Check("paused with the probe closed, its next session on the picked device opens muted and is unmuted within a few seconds",
-                ui >= 0 && ms >= 0 && ms < 3 * Second && stays && row >= 0,
-                "paused after " + ui + " ms; the new session opened " + (opened == true ? "muted" : opened == false ? "not muted" : "nowhere") + ", read not muted " + ms + " ms later, and still a second after: " + stays + "\n" + Status() + "\n" + Describe(Row()));
+            for (int attempt = 1; attempt <= Tries; attempt++)
+            {
+                End(probe);
+                Press("Pause muting");
+                ui = Until(delegate { return Status().StartsWith("Paused. ") && Watcher() == WatcherStatus.Paused; }, 3 * Second);
+                probe = Start(Path.Combine(folder, appA + ".exe"), "");
+                opened = null;
+                Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
+                ms = Until(delegate { return Muted(appA) == false; }, 5 * Second);
+                Thread.Sleep(Second);
+                bool stays = Muted(appA) == false;
+                int row = Until(delegate { return RowIs(true, "Paused") && Status() == "Paused. Discord is not muted anywhere. Your playback device will be muted again when you resume, or the next time you sign in."; }, 3 * Second);
+                unmute = SessionEventUnmute(probe);
+                evidence = "try " + attempt + ": paused after " + ui + " ms; the driver's first read: " + Opened(opened) + "; read not muted " + ms + " ms later, and still a second after: " + stays
+                    + "\nlog: " + (unmute ?? "no unmute of pid " + probe.Id + " on a session event") + "\n" + Status() + "\n" + Describe(Row());
+                if (unmute != null || opened == true)
+                {
+                    Check(name, unmute != null && ui >= 0 && ms >= 0 && ms < 3 * Second && stays && row >= 0, evidence);
+                    break;
+                }
+                if (attempt == Tries)
+                {
+                    NotChecked(name, "the new session opened not muted in each of " + Tries + " tries, so there was no mute to end. Last " + evidence);
+                    break;
+                }
+                // The watcher mutes the running probe, and Windows keeps that mute for its next session.
+                Press("Resume muting");
+                Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
+            }
             Press("Resume muting");
             Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
 
@@ -198,30 +245,64 @@ namespace DiscordStreamMute.Tests
             WatcherLink.Send(copy, WatcherRequest.Pause);
             Until(delegate { return Status().StartsWith("Paused. "); }, 3 * Second);
             // A mute left on a device that is not picked, as one from before the last sign-in is.
-            Audio.Scan(Only(device, appA), Audio.ActionMute);
-            bool mutedBefore = Muted(appA) == true;
-            Row().DoDefault();
-            ms = Until(delegate { return Muted(appA) == false; }, 3 * Second);
-            ui = Until(delegate { return RowIs(true, "Paused"); }, 3 * Second);
-            Check("ticking a device during a pause unmutes Discord there within a second",
-                ms >= 0 && ms < Second && ui >= 0 && Saved().Contains("device = " + device),
-                "muted by hand before the tick: " + mutedBefore + "; not muted " + ms + " ms after the tick; window after " + ui + " ms: " + Status() + "\n" + Describe(Row()) + "\nsettings.txt: " + Saved());
+            bool mutedBefore = false;
+            for (int attempt = 1; attempt <= Tries && !mutedBefore; attempt++)
+            {
+                Audio.Scan(Only(device, appA), Audio.ActionMute);
+                mutedBefore = Until(delegate { return Muted(appA) == true; }, Second) >= 0;
+            }
+            name = "ticking a device during a pause unmutes Discord there within a second";
+            if (!mutedBefore) NotChecked(name, "the probe did not read muted after " + Tries + " mutes by hand, so there was no mute for the tick to end");
+            else
+            {
+                Row().DoDefault();
+                ms = Until(delegate { return Muted(appA) == false; }, 3 * Second);
+                ui = Until(delegate { return RowIs(true, "Paused"); }, 3 * Second);
+                Check(name, ms >= 0 && ms < Second && ui >= 0 && Saved().Contains("device = " + device),
+                    "muted by hand before the tick; not muted " + ms + " ms after the tick; window after " + ui + " ms: " + Status() + "\n" + Describe(Row()) + "\nsettings.txt: " + Saved() + "\nlog: " + LastLogged("Unmuted " + appA));
+            }
+            if (!Saved().Contains("device = " + device))
+            {
+                Row().DoDefault();
+                Until(delegate { return RowIs(true, "Paused"); }, 3 * Second);
+            }
             Press("Resume muting");
             Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
 
-            // The watcher has kept the probe muted on the device, so it ends that mute once the device is let go.
-            End(probe);
-            Row().DoDefault();
-            ui = Until(delegate { return Status().StartsWith("Not set up. ") && !Saved().Contains("device = " + device); }, 3 * Second);
-            probe = Start(Path.Combine(folder, appA + ".exe"), "");
-            opened = null;
-            Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
-            ms = Until(delegate { return Muted(appA) == false; }, 7 * Second);
-            Thread.Sleep(Second);
-            stays = Muted(appA) == false;
-            Check("unticked while the probe is closed, its next session on that device opens muted and the watcher unmutes it within a few seconds",
-                ui >= 0 && ms >= 0 && ms < 6 * Second && stays,
-                "unpicked after " + ui + " ms; the new session opened " + (opened == true ? "muted" : opened == false ? "not muted" : "nowhere") + ", read not muted " + ms + " ms later, and still a second after: " + stays + "\nlog: " + LastLogged("Unmuted " + appA));
+            // The watcher has kept the probe muted on the device, so it ends that mute once the device is let go,
+            // on the event of the session opening and so well before the 5 s safety scan.
+            name = "unticked while the probe is closed, its next session on that device opens muted and the watcher unmutes it as it opens";
+            for (int attempt = 1; attempt <= Tries; attempt++)
+            {
+                End(probe);
+                Row().DoDefault();
+                ui = Until(delegate { return Status().StartsWith("Not set up. ") && !Saved().Contains("device = " + device); }, 3 * Second);
+                // Past the follow-ups of the pass the untick started, so only the event of the session opening, or
+                // the safety scan, can bring a pass that reaches the new session.
+                Thread.Sleep(1500);
+                probe = Start(Path.Combine(folder, appA + ".exe"), "");
+                opened = null;
+                Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
+                ms = Until(delegate { return Muted(appA) == false; }, 7 * Second);
+                Thread.Sleep(Second);
+                bool stays = Muted(appA) == false;
+                unmute = SessionEventUnmute(probe);
+                evidence = "try " + attempt + ": unpicked after " + ui + " ms; the driver's first read: " + Opened(opened) + "; read not muted " + ms + " ms later, and still a second after: " + stays
+                    + "\nlog: " + (unmute ?? "no unmute of pid " + probe.Id + " on a session event");
+                if (unmute != null || opened == true)
+                {
+                    Check(name, unmute != null && ui >= 0 && ms >= 0 && ms < 3 * Second && stays, evidence);
+                    break;
+                }
+                if (attempt == Tries)
+                {
+                    NotChecked(name, "the new session opened not muted in each of " + Tries + " tries, so there was no mute to end. Last " + evidence);
+                    break;
+                }
+                // Picked again, the watcher mutes the running probe, and Windows keeps that mute for its next session.
+                Row().DoDefault();
+                Until(delegate { return Muted(appA) == true && Status().StartsWith("On. ") && RowIs(true, "Muted"); }, 3 * Second);
+            }
             Row().DoDefault();
             Until(delegate { return Muted(appA) == true && Status().StartsWith("On. ") && RowIs(true, "Muted"); }, 3 * Second);
 
