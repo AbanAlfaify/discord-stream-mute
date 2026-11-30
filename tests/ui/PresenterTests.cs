@@ -360,7 +360,7 @@ namespace DiscordStreamMute.Tests
             Status(v, "Not working", "The settings file cannot be used.",
                 "settings.txt is empty. Fix it, or delete it and pick a device to start a new one.", null, null, "Open log");
             Status(Show("settings-missing"), "Not working", "The settings file cannot be used.",
-                "settings.txt does not exist. Put it back, or make a change here and a new one starts with what this window shows.", null, null, "Open log");
+                "settings.txt does not exist. Put it back, or tick or untick a device or change the apps here, and a new one starts with what this window shows.", null, null, "Open log");
             Status(Show("not-ended"), "Not working", "Discord Stream Mute is not responding.",
                 "It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.", null, null, "Open log");
         }

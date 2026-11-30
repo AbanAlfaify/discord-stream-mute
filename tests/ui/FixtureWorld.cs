@@ -156,7 +156,7 @@ namespace DiscordStreamMute.Tests
                 case "audio-failing": world.AudioFailsAtRead = 2; break;
                 case "audio-failing-at-open": s.AudioProblem = AudioFailure; break;
                 case "settings-unreadable": s.SettingsProblem = "settings.txt is empty. Fix it, or delete it and pick a device to start a new one."; break;
-                case "settings-missing": s.SettingsProblem = "settings.txt does not exist. Put it back, or make a change here and a new one starts with what this window shows."; break;
+                case "settings-missing": s.SettingsProblem = "settings.txt does not exist. Put it back, or tick or untick a device or change the apps here, and a new one starts with what this window shows."; break;
                 case "still-covered":
                     world.CoveringPattern = "Headphones (*)";
                     world.Covered.Add(Arctis);

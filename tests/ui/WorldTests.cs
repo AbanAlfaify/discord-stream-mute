@@ -403,7 +403,7 @@ namespace DiscordStreamMute.Tests
                 File.Delete(copy.Instance.SettingsPath);
                 s = copy.World.Read();
                 Equal("no file", copy.Saved(), "reading never writes settings.txt");
-                Equal("settings.txt does not exist. Put it back, or make a change here and a new one starts with what this window shows.", s.SettingsProblem, "a deleted file is reported");
+                Equal("settings.txt does not exist. Put it back, or tick or untick a device or change the apps here, and a new one starts with what this window shows.", s.SettingsProblem, "a deleted file is reported");
                 Equal(FakeDevice, string.Join(" | ", s.SavedDevices.ToArray()), "the rows keep the picks the window last read, as the watcher keeps them");
                 WindowView v = copy.Show(out s);
                 Equal("The settings file cannot be used.", v.Status.Headline, "the window never says Nothing is muted for a deleted file");

@@ -55,7 +55,7 @@ namespace DiscordStreamMute
         public const string FixHint = "Fix it, or delete it and pick a device to start a new one.";
 
         // Follows "settings.txt does not exist" in the window.
-        public const string MissingHint = "Put it back, or make a change here and a new one starts with what this window shows.";
+        public const string MissingHint = "Put it back, or tick or untick a device or change the apps here, and a new one starts with what this window shows.";
 
         // Nothing is picked until the user picks it.
         public static Settings Defaults()

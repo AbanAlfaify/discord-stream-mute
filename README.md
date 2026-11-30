@@ -164,8 +164,9 @@ app = Discord
   if it started on such a file, and logs why. The window and `--status` say
   that the settings file cannot be used, and `--list` marks no device. A pick or
   app change fails until an empty or unreadable file is fixed or deleted.
-  After a delete, a change in the window, or Start muting, first puts back
-  the picks and apps the window shows, so no other row changes.
+  After a delete, a tick or untick in the window, a change to its apps, or
+  Start muting first puts back the picks and apps the window shows, so no
+  other row changes.
   `--add-device` starts a new file with only that device picked, and
   `--remove-device` changes nothing until the file is back. A watcher that
   starts with no file starts one with nothing picked. Reading the file never
