@@ -244,13 +244,10 @@ namespace DiscordStreamMute
             {
                 throw new InvalidOperationException("--add-device and --remove-device need a device name or pattern. Use --list to see the names.");
             }
-            // A pick starts a missing settings.txt again. An unpick has nothing
-            // to take out of one, and says so.
-            if (picked && SettingsFile.CreateIfMissing(Instance.Self, SettingsFile.Defaults()))
-            {
-                o.AppendLine(SettingsFile.FileName + " did not exist, so this started a new one with nothing else picked.");
-            }
-            PickResult result = DevicePicker.SetPicked(Instance.Self, name, picked);
+            // A pick starts a missing settings.txt again, once it can be
+            // saved. An unpick has nothing to take out of one, and says so.
+            PickResult result = DevicePicker.SetPicked(Instance.Self, name, picked, picked ? SettingsFile.Defaults() : null);
+            if (result.StartedFile) o.AppendLine(SettingsFile.FileName + " did not exist, so this started a new one with nothing else picked.");
             string entries = string.Join(" | ", result.Entries.ToArray());
             string covering = string.Join(" | ", result.CoveredBy.ToArray());
 

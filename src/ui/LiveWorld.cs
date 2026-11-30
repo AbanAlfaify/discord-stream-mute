@@ -287,28 +287,20 @@ namespace DiscordStreamMute
 
         // A watcher that is not there to pause, resume or scan is not a
         // problem of the command: the next snapshot's status says so.
+        //
+        // While settings.txt is missing, a tick or an app change, and a
+        // watcher that would start one with nothing picked, start it from
+        // what the window shows, so no other row changes. A change starts it
+        // only once it can be saved.
         private CommandProblem Run(Command command)
         {
+            if (command.Kind == CommandKind.StartWatcher || command.Kind == CommandKind.RestartWatcher) SettingsFile.CreateIfMissing(instance, settings);
             switch (command.Kind)
             {
-                case CommandKind.Pick:
-                case CommandKind.Unpick:
-                case CommandKind.AddApp:
-                case CommandKind.RemoveApp:
-                case CommandKind.StartWatcher:
-                case CommandKind.RestartWatcher:
-                    // While settings.txt is missing, a change, and a watcher
-                    // that would start one with nothing picked, start it from
-                    // what the window shows, so no other row changes.
-                    SettingsFile.CreateIfMissing(instance, settings);
-                    break;
-            }
-            switch (command.Kind)
-            {
-                case CommandKind.Pick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, true));
-                case CommandKind.Unpick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, false));
-                case CommandKind.AddApp: return ProblemOf(AppPicker.SetPicked(instance, command.Text, true));
-                case CommandKind.RemoveApp: return ProblemOf(AppPicker.SetPicked(instance, command.Text, false));
+                case CommandKind.Pick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, true, settings));
+                case CommandKind.Unpick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, false, settings));
+                case CommandKind.AddApp: return ProblemOf(AppPicker.SetPicked(instance, command.Text, true, settings));
+                case CommandKind.RemoveApp: return ProblemOf(AppPicker.SetPicked(instance, command.Text, false, settings));
                 case CommandKind.Pause:
                     WatcherStatus after = WatcherLink.Send(instance, WatcherRequest.Pause);
                     if (after == WatcherStatus.Muting || after == WatcherStatus.Failing)

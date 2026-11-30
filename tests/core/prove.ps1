@@ -676,6 +676,14 @@ function Scenario-Edges([string]$device) {
     Check '--status and --list with settings.txt deleted say the file cannot be used, not that nothing is picked or that muting goes on' ($status -match $said -and $status -notmatch 'No devices picked|keeps muting' -and $status -match '(?m)^Watcher:' -and $listed -match $said -and $listed -notmatch 'keeps muting' -and -not (Test-Path -LiteralPath $deletedFile)) (($status -split "`r?`n" | Where-Object { $_ -match 'cannot be used|No devices' }) -join ' / ')
     Check '--list with settings.txt deleted marks no device and has no [x] legend' ($marked.Count -eq 0 -and $listed -match '(?m)^Playback devices and the apps on them\.\s*$') ("marked lines: " + ($marked -join ' / ') + "; first line: " + (First-Line $listed))
 
+    # The pick lists the devices before it saves. When Windows audio does not answer, it is not saved, and a
+    # missing settings.txt is not started either: a running watcher would read the new file and drop its picks.
+    $failing = New-Copy 'edge-deleted-no-audio'
+    New-Item -ItemType File -Path (Join-Path $failing 'fail-audio') | Out-Null
+    $out = Tests $failing @('cli', '--add-device', 'Made Up Headset')
+    $code = $LASTEXITCODE
+    Check '--add-device on a missing settings.txt that fails leaves no new file' ($code -ne 0 -and $out -match '(?m)^Error: The audio service did not answer' -and $out -notmatch 'started a new one' -and -not (Test-Path -LiteralPath (Join-Path $failing 'settings.txt'))) ("exit ${code}: " + ($out -replace "`r?`n", ' / ') + "; settings.txt exists: " + (Test-Path -LiteralPath (Join-Path $failing 'settings.txt')))
+
     $out = Run $deletedExe @('--add-device', 'Made Up Headset')
     $saved = if (Test-Path -LiteralPath $deletedFile) { ([IO.File]::ReadAllLines($deletedFile) | Where-Object { $_ -match '^(device|app) =' }) -join ' / ' } else { 'no file' }
     Check '--add-device with settings.txt deleted starts a new file with only that device picked, and says so' ($out -match 'did not exist, so this started a new one with nothing else picked' -and $out -match 'Picked: Made Up Headset' -and $saved -eq 'device = Made Up Headset / app = Discord') (($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")

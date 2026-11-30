@@ -63,6 +63,7 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: an unpick or removal that may still be muted is not shown once it is picked again", WorldNotUnmutedEndsWhenPickedAgain);
             Test("LiveWorld: a refused pause is not shown once the watcher is paused", WorldFailedPauseOutlivesItsCause);
             Test("LiveWorld: a refused pause is still shown after a read that could not use audio or settings.txt", WorldFailedPauseSurvivesABadRead);
+            Test("LiveWorld: a tick that fails while settings.txt is missing starts no file", WorldFailedPickStartsNoFile);
             Test("LiveWorld: a saved wildcard when audio fails on the first read", WorldWildcardWhileAudioFailsAtOpen);
             Test("LiveWorld: Try again on a watcher it cannot end", WorldWatcherThatCannotBeEnded);
             Test("LiveWorld: settings.txt deleted while the window is open", WorldDeletedSettings);

@@ -29,6 +29,8 @@
 //   stale-pass <ms>            A pass that began on the old settings: takes the copy's PassLock,
 //                              reads settings.txt, waits, then mutes on what it read and lets go.
 //   exists <Watcher|Pass|Settings>   Whether the copy's named mutex of that kind exists now.
+//   cli <arguments>            The command line as the product exe runs it, on the copy. Windows audio
+//                              fails while a file named fail-audio exists.
 //   suspend <pid> | unsuspend <pid>
 //   app add|remove <name>      AppPicker.SetPicked.
 //   install <root> <exe> [--device X] [--app Y]    Setup.Install into the sandbox <root>.
@@ -146,11 +148,19 @@ namespace DiscordStreamMute
                     }
                     catch (UnauthorizedAccessException) { Console.WriteLine("True (denied)"); }
                     return 0;
+                case "cli":
+                    Audio.WalkHook = delegate
+                    {
+                        if (File.Exists(Path.Combine(copy.Dir, "fail-audio"))) throw new COMException("The audio service did not answer (forced by the test).", unchecked((int)0x8889000A));
+                    };
+                    string[] rest = new string[args.Length - 1];
+                    Array.Copy(args, 1, rest, 0, rest.Length);
+                    return Cli.Run(Arguments.Parse(rest));
                 case "suspend":
                 case "unsuspend":
                     return Suspend(int.Parse(args[1]), args[0] == "suspend");
                 case "app":
-                    PickResult picked = AppPicker.SetPicked(copy, args[2], args[1] == "add");
+                    PickResult picked = AppPicker.SetPicked(copy, args[2], args[1] == "add", null);
                     Console.WriteLine(picked.Outcome + (picked.WatcherBusy ? " (watcher busy)" : "") + (picked.UnmuteFailure != null ? " (not unmuted: " + picked.UnmuteFailure.Message + ")" : ""));
                     foreach (SessionInfo s in picked.Unmuted) Console.WriteLine("unmuted " + s.App + " on " + s.Device);
                     return 0;

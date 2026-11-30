@@ -168,7 +168,8 @@ app = Discord
   Start muting first puts back the picks and apps the window shows, so no
   other row changes.
   `--add-device` starts a new file with only that device picked, and
-  `--remove-device` changes nothing until the file is back. A watcher that
+  `--remove-device` changes nothing until the file is back. A change that
+  fails, as when Windows audio does not answer, starts no file. A watcher that
   starts with no file starts one with nothing picked. Reading the file never
   writes it, so the window, `--status` and `--list` leave a deleted file
   deleted.

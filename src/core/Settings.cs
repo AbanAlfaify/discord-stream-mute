@@ -89,20 +89,30 @@ namespace DiscordStreamMute
         // The one way to change settings.txt. Reads the file, runs change on
         // what it holds and saves when that altered what gets muted, holding
         // the copy's SettingsLock throughout, so a pick in the window, a
-        // command in a terminal and an install never save over each other. A
-        // missing file is not changed: what a new one starts from is the
-        // caller's to say, through CreateIfMissing. Returns the settings as
-        // they are now.
+        // command in a terminal and an install never save over each other.
+        // Returns the settings as they are now.
         public static Settings Update(Instance instance, Action<Settings> change)
+        {
+            bool started;
+            return Update(instance, change, null, out started);
+        }
+
+        // The same, for a missing file too: whenMissing is what a new one
+        // starts from, and started says one was. It is saved only once change
+        // has run, so a change that throws leaves no new file for a watcher
+        // to read and drop its picks over. With whenMissing null, a missing
+        // file throws and nothing is written.
+        public static Settings Update(Instance instance, Action<Settings> change, Settings whenMissing, out bool started)
         {
             instance.SettingsLock.Enter();
             try
             {
-                if (!File.Exists(instance.SettingsPath)) throw new FileNotFoundException(instance.SettingsPath + " does not exist, so nothing was changed.", instance.SettingsPath);
-                Settings settings = Read(instance.SettingsPath);
+                started = !File.Exists(instance.SettingsPath);
+                if (started && whenMissing == null) throw new FileNotFoundException(instance.SettingsPath + " does not exist, so nothing was changed.", instance.SettingsPath);
+                Settings settings = started ? whenMissing.Clone() : Read(instance.SettingsPath);
                 Settings before = settings.Clone();
                 change(settings);
-                if (!settings.SameTargets(before)) Save(instance, settings);
+                if (started || !settings.SameTargets(before)) Save(instance, settings);
                 return settings;
             }
             finally { instance.SettingsLock.Exit(); }

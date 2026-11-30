@@ -41,6 +41,9 @@ namespace DiscordStreamMute
         // Sessions that were muted on what was just unpicked and are unmuted now.
         public List<SessionInfo> Unmuted = new List<SessionInfo>();
 
+        // settings.txt did not exist, and the call started it.
+        public bool StartedFile;
+
         // After an unpick, or an app's removal, that waited for the watcher:
         // it was stuck in a pass that began on the old settings, so it may
         // mute there once more. It reads the new settings on its next pass
@@ -110,16 +113,18 @@ namespace DiscordStreamMute
         // follows. Give it the Name of a row. Text with * or ? in it is a
         // pattern, which the command line allows: it is saved as it is, and
         // unpicking it removes only the saved entry with that exact text.
-        public static PickResult SetPicked(Instance instance, string nameOrPattern, bool picked)
+        // A missing settings.txt starts from whenMissing (see
+        // SettingsFile.Update), or with that null, the call throws.
+        public static PickResult SetPicked(Instance instance, string nameOrPattern, bool picked, Settings whenMissing)
         {
             string text = Audio.CleanName(nameOrPattern);
-            return picked ? Pick(instance, text) : Unpick(instance, text);
+            return picked ? Pick(instance, text, whenMissing) : Unpick(instance, text, whenMissing);
         }
 
         // The rows are listed before the save, as an unpick lists them: when
         // Windows audio does not answer, the pick is not saved and the call
         // fails. A pick that was saved never fails.
-        private static PickResult Pick(Instance instance, string text)
+        private static PickResult Pick(Instance instance, string text, Settings whenMissing)
         {
             PickResult result = new PickResult();
             SettingsFile.Update(instance, delegate(Settings settings)
@@ -133,7 +138,7 @@ namespace DiscordStreamMute
                     result.CoveredBy.Add(text);
                 }
                 result.Devices = List(settings).FindAll(delegate(DeviceInfo row) { return Audio.Matches(text, row.Name); });
-            });
+            }, whenMissing, out result.StartedFile);
             return result;
         }
 
@@ -145,7 +150,7 @@ namespace DiscordStreamMute
         // still running after UnpickWaitMs is not waited for any longer, and
         // the result says so. Nothing after the save throws: the unpick went
         // through, and an unmute that could not run is in UnmuteFailure.
-        private static PickResult Unpick(Instance instance, string text)
+        private static PickResult Unpick(Instance instance, string text, Settings whenMissing)
         {
             PickResult result = new PickResult();
             List<DeviceInfo> lostPick = new List<DeviceInfo>();
@@ -179,7 +184,7 @@ namespace DiscordStreamMute
                 {
                     if (device.Connected && device.Picked && !Audio.MatchesAny(settings.Devices, device.Name)) lostPick.Add(device);
                 }
-            });
+            }, whenMissing, out result.StartedFile);
             if (lostPick.Count == 0) return result;
 
             bool locked = false;
@@ -234,8 +239,9 @@ namespace DiscordStreamMute
         // ".exe", or a pattern. Removing one unmutes, once and on the picked
         // devices, the apps that no remaining entry picks. As with an
         // unpick, nothing after the save throws. The result uses Picked,
-        // AlreadyPicked, Unpicked and NotPicked.
-        public static PickResult SetPicked(Instance instance, string name, bool picked)
+        // AlreadyPicked, Unpicked and NotPicked. whenMissing is as for
+        // DevicePicker.SetPicked.
+        public static PickResult SetPicked(Instance instance, string name, bool picked, Settings whenMissing)
         {
             string app = (name ?? "").Trim();
             if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app.Substring(0, app.Length - 4).Trim();
@@ -256,7 +262,7 @@ namespace DiscordStreamMute
                     if (at >= 0) settings.Apps.RemoveAt(at);
                 }
                 if (result.Outcome == PickOutcome.Picked || result.Outcome == PickOutcome.Unpicked) result.Entries.Add(app);
-            });
+            }, whenMissing, out result.StartedFile);
             if (result.Outcome != PickOutcome.Unpicked) return result;
             try { Unmute(instance, saved, app, result); }
             catch (Exception ex) { result.UnmuteFailure = ex; }

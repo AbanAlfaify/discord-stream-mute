@@ -225,6 +225,23 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        // A tick while settings.txt is missing and Windows audio fails is not saved, and starts no file either:
+        // a running watcher would read it and drop the picks it keeps.
+        private static void WorldFailedPickStartsNoFile()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            {
+                copy.World.Read();
+                File.Delete(copy.Instance.SettingsPath);
+                copy.World.Read();
+                FailAudio(delegate { return true; });
+                copy.World.Do(Command.Pick(OtherDevice));
+                Snapshot s = copy.World.Read();
+                True(Failed(s), "the tick fails: " + Problem(s));
+                Equal("no file", copy.Saved(), "and leaves settings.txt missing");
+            }
+        }
+
         // A notice that something may still be muted ends once it is picked or listed again outside the window.
         private static void WorldNotUnmutedEndsWhenPickedAgain()
         {
