@@ -607,6 +607,18 @@ function Scenario-Edges([string]$device) {
     Check 'removing an app with nothing to unmute does not wait for a busy watcher' ($out -eq 'Unpicked' -and $clock.ElapsedMilliseconds -lt 3000) "$out after $($clock.ElapsedMilliseconds) ms, with the pass lock held"
     if (-not $holder.HasExited) { $holder.Kill() }
 
+    Write-Host "`n== Edges: settings.txt deleted =="
+    $deleted = New-Copy 'edge-deleted' @('device = Made Up Headset', 'app = DsmAudioProbe')
+    $deletedExe = Join-Path $deleted 'DiscordStreamMute.exe'
+    $deletedFile = Join-Path $deleted 'settings.txt'
+    Remove-Item -LiteralPath $deletedFile
+    $out = Run $deletedExe @('--remove-device', 'Made Up Headset')
+    $code = $LASTEXITCODE
+    Check '--remove-device with settings.txt deleted changes nothing and says so' ($code -ne 0 -and $out -match 'does not exist, so nothing was changed' -and -not (Test-Path -LiteralPath $deletedFile)) "exit ${code}: $(First-Line $out)"
+    $out = Run $deletedExe @('--add-device', 'Made Up Headset')
+    $saved = if (Test-Path -LiteralPath $deletedFile) { ([IO.File]::ReadAllLines($deletedFile) | Where-Object { $_ -match '^(device|app) =' }) -join ' / ' } else { 'no file' }
+    Check '--add-device with settings.txt deleted starts a new file with only that device picked, and says so' ($out -match 'did not exist, so this started a new one with nothing else picked' -and $out -match 'Picked: Made Up Headset' -and $saved -eq 'device = Made Up Headset / app = Discord') (($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
+
     Write-Host "`n== Edges: install =="
     $tests = Join-Path $bin 'DsmCoreTests.exe'
 

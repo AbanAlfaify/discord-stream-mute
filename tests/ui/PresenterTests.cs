@@ -59,6 +59,7 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: a saved wildcard when audio fails on the first read", WorldWildcardWhileAudioFailsAtOpen);
             Test("LiveWorld: Try again on a watcher it cannot end", WorldWatcherThatCannotBeEnded);
             Test("LiveWorld: settings.txt deleted while the window is open", WorldDeletedSettings);
+            Test("LiveWorld: every change while settings.txt is missing starts from what the window shows", WorldChangesWhileSettingsMissing);
 
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "All " + checks + " checks passed." : failures + " of " + checks + " checks failed.");

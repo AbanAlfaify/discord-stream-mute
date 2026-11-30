@@ -65,19 +65,11 @@ namespace DiscordStreamMute
             // that cannot be used leaves the running watcher as it is.
             try
             {
+                // A fresh install starts with nothing picked. An upgrade from
+                // 1.1 keeps what 1.1 muted.
+                if (!File.Exists(target.SettingsPath)) SettingsFile.CreateIfMissing(target, LegacyTargets(target) ?? SettingsFile.Defaults());
                 result.Settings = SettingsFile.Update(target, delegate(Settings settings)
                 {
-                    if (!File.Exists(target.SettingsPath))
-                    {
-                        // A fresh install starts with nothing picked. An
-                        // upgrade from 1.1 keeps what 1.1 muted.
-                        Settings legacy = LegacyTargets(target);
-                        if (legacy != null)
-                        {
-                            settings.Devices = legacy.Devices;
-                            settings.Apps = legacy.Apps;
-                        }
-                    }
                     if (devices.Count > 0) settings.Devices = new List<string>(devices);
                     if (apps.Count > 0) settings.Apps = new List<string>(apps);
                 });

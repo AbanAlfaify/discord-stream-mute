@@ -112,8 +112,8 @@ namespace DiscordStreamMute
 
         // Null when settings now holds the file's contents. Never writes: a
         // file that is missing, empty or cannot be read keeps the last
-        // settings, as the watcher does, and the problem says why. The first
-        // pick or app change starts a new file.
+        // settings, as the watcher does, and the problem says why. A missing
+        // file is started again from them by the next change (see Run).
         private string ReadSettings()
         {
             try
@@ -233,6 +233,20 @@ namespace DiscordStreamMute
         // problem of the command: the next snapshot's status says so.
         private CommandProblem Run(Command command)
         {
+            switch (command.Kind)
+            {
+                case CommandKind.Pick:
+                case CommandKind.Unpick:
+                case CommandKind.AddApp:
+                case CommandKind.RemoveApp:
+                case CommandKind.StartWatcher:
+                case CommandKind.RestartWatcher:
+                    // While settings.txt is missing, a change, and a watcher
+                    // that would start one with nothing picked, start it from
+                    // what the window shows, so no other row changes.
+                    SettingsFile.CreateIfMissing(instance, settings);
+                    break;
+            }
             switch (command.Kind)
             {
                 case CommandKind.Pick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, true));

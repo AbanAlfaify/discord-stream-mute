@@ -10,12 +10,12 @@ namespace DiscordStreamMute.Tests
     // own settings.txt, locks and watcher names, a Startup and a Start menu
     // folder inside the copy, and a registry key that is never created.
     // Windows audio is only read: the settings name an app no process is
-    // called, and the one new file a test lets a pick start, which names
-    // Discord, only picks a device that does not exist. Audio.WalkHook makes
-    // Windows audio fail when a test says so. Nothing here opens a window.
+    // called. Audio.WalkHook makes Windows audio fail when a test says so.
+    // Nothing here opens a window.
     internal static partial class PresenterTests
     {
         private const string FakeDevice = "DsmWorld Fake Headset (Nowhere)";
+        private const string OtherDevice = "DsmWorld Other Headset (Nowhere)";
 
         private sealed class ScratchCopy : IDisposable
         {
@@ -168,7 +168,7 @@ namespace DiscordStreamMute.Tests
                 copy.World.Read();
                 File.WriteAllText(copy.Instance.SettingsPath, "");
                 copy.World.Read();
-                copy.World.Do(Command.Pick("DsmWorld Other Headset (Nowhere)"));
+                copy.World.Do(Command.Pick(OtherDevice));
                 Snapshot s = copy.World.Read();
                 True(Failed(s) && s.SettingsProblem != null, "a tick while settings.txt is empty fails: " + Problem(s));
                 s = copy.World.Read();
@@ -257,14 +257,14 @@ namespace DiscordStreamMute.Tests
                 File.Delete(copy.Instance.SettingsPath);
                 s = copy.World.Read();
                 Equal("no file", copy.Saved(), "reading never writes settings.txt");
-                Equal("settings.txt does not exist. Put it back, or pick a device to start a new one with nothing else picked.", s.SettingsProblem, "a deleted file is reported");
+                Equal("settings.txt does not exist. Put it back, or make a change here and a new one starts with what this window shows.", s.SettingsProblem, "a deleted file is reported");
                 Equal(FakeDevice, string.Join(" | ", s.SavedDevices.ToArray()), "the rows keep the picks the window last read, as the watcher keeps them");
                 WindowView v = copy.Show(out s);
                 Equal("The settings file cannot be used.", v.Status.Headline, "the window never says Nothing is muted for a deleted file");
 
-                copy.World.Do(Command.Pick("DsmWorld Other Headset (Nowhere)"));
+                copy.World.Do(Command.Pick(OtherDevice));
                 s = copy.World.Read();
-                Equal("device = DsmWorld Other Headset (Nowhere) / app = Discord", copy.Saved(), "a tick starts a new file with nothing else picked");
+                Equal("device = " + FakeDevice + " / device = " + OtherDevice + " / app = " + copy.App, copy.Saved(), "a tick starts a new file from what the window shows, so no other row changes");
                 True(s.SettingsProblem == null, "and the problem goes with it");
             }
             using (ScratchCopy copy = new ScratchCopy())
@@ -272,6 +272,34 @@ namespace DiscordStreamMute.Tests
                 Snapshot s = copy.World.Read();
                 Equal("no file", copy.Saved(), "a window opened with no settings.txt does not write one");
                 True(s.SettingsProblem != null, "and says the file does not exist");
+            }
+        }
+
+        // Every change the window makes while settings.txt is missing starts from the picks and apps it shows.
+        private static void WorldChangesWhileSettingsMissing()
+        {
+            string[] lines = { "device = " + FakeDevice, "device = " + OtherDevice, "app = {app}", "app = {app}B" };
+            Command[] changes = { Command.Unpick(FakeDevice), Command.App("{app}C", true), Command.App("{app}B", false) };
+            string[] expected =
+            {
+                "device = " + OtherDevice + " / app = {app} / app = {app}B",
+                "device = " + FakeDevice + " / device = " + OtherDevice + " / app = {app} / app = {app}B / app = {app}C",
+                "device = " + FakeDevice + " / device = " + OtherDevice + " / app = {app}"
+            };
+            for (int i = 0; i < changes.Length; i++)
+            {
+                using (ScratchCopy copy = new ScratchCopy(lines))
+                {
+                    copy.World.Read();
+                    File.Delete(copy.Instance.SettingsPath);
+                    copy.World.Read();
+                    Command change = changes[i];
+                    if (change.Text != null) change.Text = change.Text.Replace("{app}", copy.App);
+                    copy.World.Do(change);
+                    Snapshot s = copy.World.Read();
+                    Equal(expected[i].Replace("{app}", copy.App), copy.Saved(), change + " while settings.txt is missing changes only what it is about");
+                    True(s.CommandProblem == null && s.SettingsProblem == null, change + " goes through, and the file is back: " + Problem(s) + ", " + s.SettingsProblem);
+                }
             }
         }
 

@@ -195,6 +195,21 @@ namespace DiscordStreamMute.Tests
                 "second probe unmuted " + ms + " ms after the click; first probe still muted: " + Muted(appA) + "\nsettings.txt: " + Saved());
             End(second);
 
+            Section("Untick while settings.txt is missing");
+            const string elsewhere = "DsmLive Other Headset (Nowhere)";
+            File.WriteAllText(copy.SettingsPath, "device = " + device + "\ndevice = " + elsewhere + "\napp = " + appA + "\n");
+            Until(delegate { return Status().Contains(elsewhere + " is not connected."); }, 3 * Second);
+            File.Delete(copy.SettingsPath);
+            ui = Until(delegate { return Status().StartsWith("Not working. The settings file cannot be used.") && RowIs(true, "Muted"); }, 3 * Second);
+            Row().DoDefault();
+            ms = Until(delegate { return Muted(appA) == false; }, 3 * Second);
+            int saved = Until(delegate { return File.Exists(copy.SettingsPath) && Saved() == "device = " + elsewhere + " / app = " + appA; }, 3 * Second);
+            Check("unticking a row while settings.txt is missing unmutes the probe and leaves every other pick as the window showed it",
+                ui >= 0 && ms >= 0 && ms < Second && saved >= 0 && Until(delegate { return RowIs(false, "Not muted"); }, 3 * Second) >= 0,
+                "window said the file cannot be used after " + ui + " ms; probe unmuted " + ms + " ms after the click\nsettings.txt: " + (File.Exists(copy.SettingsPath) ? Saved() : "(none)") + "\n" + Status() + "\n" + Describe(Row()));
+            WriteSettings(device, appA);
+            Until(delegate { return Status().StartsWith("On. ") && RowIs(true, "Muted"); }, 3 * Second);
+
             Section("A pick that does not go through cleanly");
             string was = Status();
             WriteSettings("*", appA);
@@ -250,13 +265,16 @@ namespace DiscordStreamMute.Tests
             Check("a killed watcher shows as Not working within 2 s", ui >= 0 && ui < 2 * Second, "after " + ui + " ms: " + Status());
             Audio.Scan(Only(device, appA), Audio.ActionUnmute);
             bool unmuted = Muted(appA) == false;
+            // A watcher that starts with no settings.txt starts one with nothing picked.
+            File.Delete(copy.SettingsPath);
+            Thread.Sleep(1500);
             Press("Start muting");
             ms = Until(delegate { return Muted(appA) == true; }, 8 * Second);
             ui = Until(delegate { return Status().StartsWith("On. ") && RowIs(true, "Muted"); }, 4 * Second);
             int fresh = WatcherLink.ProcessId(copy);
-            Check("Start muting starts the copy's own watcher, which mutes the probe again",
-                unmuted && ms >= 0 && ui >= 0 && fresh != 0 && fresh != killed && string.Equals(PathOf(fresh), copy.ExePath, StringComparison.OrdinalIgnoreCase),
-                "the probe was unmuted by hand first; muted " + ms + " ms after the click by pid " + fresh + " (" + Path.GetFileName(PathOf(fresh) ?? "?") + " --watch); " + Status());
+            Check("Start muting with settings.txt deleted starts the copy's own watcher on what the window shows, which mutes the probe again",
+                unmuted && ms >= 0 && ui >= 0 && fresh != 0 && fresh != killed && string.Equals(PathOf(fresh), copy.ExePath, StringComparison.OrdinalIgnoreCase) && Saved() == "device = " + device + " / app = " + appA,
+                "the probe was unmuted by hand first; muted " + ms + " ms after the click by pid " + fresh + " (" + Path.GetFileName(PathOf(fresh) ?? "?") + " --watch); " + Status() + "\nsettings.txt: " + (File.Exists(copy.SettingsPath) ? Saved() : "(none)"));
 
             Section("Suspend the watcher, then Try again");
             int hung = fresh;

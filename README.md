@@ -161,19 +161,22 @@ app = Discord
   applied: a running watcher keeps muting on the last good settings and logs
   why, and the window says that the settings file cannot be used. A pick or
   app change fails until an empty or unreadable file is fixed or deleted.
-  After a delete, the next pick or app change starts a new file with nothing
-  else picked, and so does the watcher the next time it starts. Reading the
-  file never writes it, so the window, `--status` and `--list` leave a
-  deleted file deleted.
+  After a delete, a change in the window, or Start muting, first puts back
+  the picks and apps the window shows, so no other row changes.
+  `--add-device` starts a new file with only that device picked, and
+  `--remove-device` changes nothing until the file is back. A watcher that
+  starts with no file starts one with nothing picked. Reading the file never
+  writes it, so the window, `--status` and `--list` leave a deleted file
+  deleted.
 - A device that drops out of the file this way, or by a hand edit, is not
   unmuted. Discord stays muted on it until Discord restarts, or until you
   tick and untick it in the window.
 - The program rewrites the whole file when you pick or unpick, so comments you
   add by hand are lost then.
 
-A new file holds only `app = Discord`. Writers that run at the same time, such
-as a tick in the window and a command in a terminal, do not lose each other's
-changes.
+A fresh install starts the file with only `app = Discord`. Writers that run
+at the same time, such as a tick in the window and a command in a terminal,
+do not lose each other's changes.
 
 ```powershell
 .\DiscordStreamMute.exe --list | Out-Host

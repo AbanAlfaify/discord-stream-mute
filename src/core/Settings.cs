@@ -52,10 +52,10 @@ namespace DiscordStreamMute
         public const string FileName = "settings.txt";
 
         // Follows the reason a file cannot be used.
-        public const string FixHint = "Fix it, or delete it to start again with nothing picked.";
+        public const string FixHint = "Fix it, or delete it and pick a device to start a new one.";
 
-        // Follows "settings.txt does not exist".
-        public const string MissingHint = "Put it back, or pick a device to start a new one with nothing else picked.";
+        // Follows "settings.txt does not exist" in the window.
+        public const string MissingHint = "Put it back, or make a change here and a new one starts with what this window shows.";
 
         // Nothing is picked until the user picks it.
         public static Settings Defaults()
@@ -90,19 +90,35 @@ namespace DiscordStreamMute
         // what it holds and saves when that altered what gets muted, holding
         // the copy's SettingsLock throughout, so a pick in the window, a
         // command in a terminal and an install never save over each other. A
-        // missing file starts from the defaults and is always saved. Returns
-        // the settings as they are now.
+        // missing file is not changed: what a new one starts from is the
+        // caller's to say, through CreateIfMissing. Returns the settings as
+        // they are now.
         public static Settings Update(Instance instance, Action<Settings> change)
         {
             instance.SettingsLock.Enter();
             try
             {
-                bool missing = !File.Exists(instance.SettingsPath);
-                Settings settings = missing ? Defaults() : Read(instance.SettingsPath);
+                if (!File.Exists(instance.SettingsPath)) throw new FileNotFoundException(instance.SettingsPath + " does not exist, so nothing was changed.", instance.SettingsPath);
+                Settings settings = Read(instance.SettingsPath);
                 Settings before = settings.Clone();
                 change(settings);
-                if (missing || !settings.SameTargets(before)) Save(instance, settings);
+                if (!settings.SameTargets(before)) Save(instance, settings);
                 return settings;
+            }
+            finally { instance.SettingsLock.Exit(); }
+        }
+
+        // Starts settings.txt from these settings when it does not exist, and
+        // says whether it did. A file that exists, usable or not, is left as
+        // it is.
+        public static bool CreateIfMissing(Instance instance, Settings from)
+        {
+            instance.SettingsLock.Enter();
+            try
+            {
+                if (File.Exists(instance.SettingsPath)) return false;
+                Save(instance, from);
+                return true;
             }
             finally { instance.SettingsLock.Exit(); }
         }
@@ -179,7 +195,7 @@ namespace DiscordStreamMute
         }
 
         // Written to a temp file first, so a reader never sees half of it.
-        // Update is the only caller, and it holds the copy's SettingsLock.
+        // Update and CreateIfMissing call it, holding the copy's SettingsLock.
         private static void Save(Instance instance, Settings settings)
         {
             string path = instance.SettingsPath;
@@ -260,8 +276,8 @@ namespace DiscordStreamMute
             try
             {
                 // A watcher that starts with no file starts one, with nothing picked.
-                if (!File.Exists(FilePath)) read = SettingsFile.Update(instance, delegate(Settings created) { });
-                else SettingsFile.TryRead(FilePath, out read, out problem);
+                SettingsFile.CreateIfMissing(instance, SettingsFile.Defaults());
+                SettingsFile.TryRead(FilePath, out read, out problem);
             }
             catch (Exception ex) { problem = ex.Message; }
 
