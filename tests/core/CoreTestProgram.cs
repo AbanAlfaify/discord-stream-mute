@@ -19,6 +19,7 @@
 //   recover <problem>          Recovery.TryAgain: WatcherStopped, WatcherHung, Audio, Settings.
 //   tray menu|click [x y]      What the notification area sends for a right click or a click.
 //   key <virtual key>...       Key presses for the open tray menu.
+//   setting-change <times>     WM_SETTINGCHANGE, as Windows sends it to every top-level window.
 //   hold-pass <ms>             Holds the copy's PassLock, as a stuck watcher would.
 //   suspend <pid> | unsuspend <pid>
 //   app add|remove <name>      AppPicker.SetPicked.
@@ -87,6 +88,14 @@ namespace DiscordStreamMute
                         // 0x100 = WM_KEYDOWN
                         Win32.PostMessage(Win32.FindWindow(copy.ControlClass, null), 0x100, new IntPtr(Convert.ToInt32(args[i], 16)), IntPtr.Zero);
                         Thread.Sleep(150);
+                    }
+                    return 0;
+                case "setting-change":
+                    for (int i = int.Parse(args[1]); i > 0; i--)
+                    {
+                        IntPtr unused;
+                        // 2 = SMTO_ABORTIFHUNG
+                        Win32.SendMessageTimeout(Win32.FindWindow(copy.ControlClass, null), Win32.WM_SETTINGCHANGE, IntPtr.Zero, IntPtr.Zero, 2, 1000, out unused);
                     }
                     return 0;
                 case "hold-pass":

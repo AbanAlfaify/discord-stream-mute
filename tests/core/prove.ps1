@@ -1,7 +1,7 @@
 # Proves the core on the built exe: the watcher, pause, the control messages, the tray, setup and the locks.
 #
 #   .\tests\core\prove.ps1                    Every scenario.
-#   .\tests\core\prove.ps1 -Only Watcher      One or more of: Watcher, Tray, Setup, Locks.
+#   .\tests\core\prove.ps1 -Only Watcher      One or more of: Watcher, Tray, Setup, Locks, Edges.
 #   .\tests\core\prove.ps1 -Keep              Leave the scratch folder in place afterwards.
 #   .\tests\core\prove.ps1 -OnScreen          Also the checks that show something. Ask whoever is at the PC first.
 #
@@ -17,8 +17,8 @@
 # clicks the icon, which opens the window once that exists, and kills a paused watcher, which leaves its icon
 # behind until the mouse passes over it.
 param(
-    [ValidateSet('Watcher', 'Tray', 'Setup', 'Locks')]
-    [string[]]$Only = @('Watcher', 'Tray', 'Setup', 'Locks'),
+    [ValidateSet('Watcher', 'Tray', 'Setup', 'Locks', 'Edges')]
+    [string[]]$Only = @('Watcher', 'Tray', 'Setup', 'Locks', 'Edges'),
     [string]$Exe = (Join-Path $PSScriptRoot '..\..\DiscordStreamMute.exe'),
     [switch]$Keep,
     [switch]$OnScreen
@@ -57,10 +57,13 @@ function Wait-Until([scriptblock]$condition, [int]$timeoutMs = 5000, [int]$stepM
     return -1
 }
 
+# Shared with the writer: [IO.File]::ReadAllLines refuses writers while it reads, and these checks poll.
 function Log-Lines([string]$dir) {
     $path = Join-Path $dir 'DiscordStreamMute.log'
-    if (Test-Path -LiteralPath $path) { return @([IO.File]::ReadAllLines($path)) }
-    return @()
+    if (-not (Test-Path -LiteralPath $path)) { return @() }
+    $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+    try { return @((New-Object IO.StreamReader $stream).ReadToEnd() -split "`r?`n" | Where-Object { $_ }) }
+    finally { $stream.Close() }
 }
 
 function Log-Count([string]$dir, [string]$pattern) {
@@ -282,7 +285,7 @@ function Scenario-Tray([string]$device) {
 
     New-Item -ItemType File -Path $flag | Out-Null
     $ms = Wait-Until { (Log-Count $dir 'Tray icon shown \(not working\)') -gt 0 } 20000
-    Check 'three failed passes in a row turn it to not working, with the icon' ($ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Failing') ((Log-Lines $dir | Where-Object { $_ -match 'Not working|Tray icon shown' } | Select-Object -Last 2) -join ' / ')
+    Check 'failed passes over about ten seconds turn it to not working, with the icon' ($ms -ge 0 -and (Tests $dir @('send', 'query')) -eq 'Failing') ((Log-Lines $dir | Where-Object { $_ -match 'Not working|Tray icon shown' } | Select-Object -Last 2) -join ' / ')
     Check '--status says not working' ((First-Line (Run $exe @('--status'))) -match 'not working') (First-Line (Run $exe @('--status')))
 
     Remove-Item -LiteralPath $flag
@@ -483,6 +486,124 @@ function Scenario-Locks([string[]]$connected) {
     if (-not $holder.HasExited) { $holder.Kill() }
 }
 
+# What the review of the core found, kept as checks. Each one failed on the build before its fix.
+function Scenario-Edges([string]$device) {
+    Write-Host "`n== Edges: a burst of failed passes, a pause that cannot unmute, the log, the tray icon's memory =="
+    $name = 'DsmEdge' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
+    $first = Start-Probe $name
+    $dir = New-Copy 'edges' @("device = $device", "app = $name")
+    $exe = Join-Path $dir 'DiscordStreamMute.exe'
+    $flag = Join-Path $dir 'fail-passes'
+    $watcher = Start-Watcher $dir 'DsmCoreTests.exe' 'watch'
+    Wait-Until { (Log-Count $dir 'Pass \[safety scan\]') -gt 0 } 9000 20 | Out-Null
+    Start-Sleep -Milliseconds 1500
+
+    # A session that opens while passes fail: the pass for it and its two follow-ups fail within a second.
+    New-Item -ItemType File -Path $flag | Out-Null
+    $before = (Log-Lines $dir).Count
+    $second = Start-Probe $name
+    $ms = Wait-Until { (Log-Count $dir 'Not working: ') -gt 0 } 25000 20
+    $since = @(Log-Lines $dir | Select-Object -Skip $before)
+    $passes = @($since | Where-Object { $_ -match 'Pass \[' })
+    $notWorking = $since | Where-Object { $_ -match 'Not working: ' } | Select-Object -First 1
+    $burst = @($passes | Where-Object { ((Log-Time $_) - (Log-Time $passes[0])).TotalMilliseconds -lt 1500 }).Count
+    $took = if ($notWorking -and $passes) { [int]((Log-Time $notWorking) - (Log-Time $passes[0])).TotalMilliseconds } else { -1 }
+    Check 'three failed passes within a second do not make it not working: that takes about 9 s of failing' ($burst -ge 3 -and $took -ge 9000 -and $took -lt 17000) "$burst failed passes in the first 1.5 s; not working $took ms after the first: $notWorking"
+
+    $answer = Tests $dir @('send', 'pause')
+    $said = First-Line (Run $exe @('--pause'))
+    Check 'a pause that cannot unmute is not a pause, and says so' ($answer -eq 'Failing' -and $said -match '^Not paused' -and (Log-Count $dir 'Not paused: ') -eq 2 -and (Probe-State $dir $name) -eq 'muted') "answer $answer; --pause says: $said; log: $(Log-Lines $dir | Where-Object { $_ -match 'Not paused' } | Select-Object -Last 1)"
+    Remove-Item -LiteralPath $flag
+    $answer = Tests $dir @('send', 'pause')
+    Check 'asking again pauses once the unmute works' ($answer -eq 'Paused' -and (Probe-State $dir $name) -eq 'NOT muted') "answer $answer, probe $(Probe-State $dir $name)"
+
+    # While paused nothing collects garbage, so a reload of the icon per setting change used to pile up.
+    $watcher.Refresh(); $privateBefore = $watcher.PrivateMemorySize64
+    Tests $dir @('setting-change', '600') | Out-Null
+    $watcher.Refresh(); $grew = [Math]::Round(($watcher.PrivateMemorySize64 - $privateBefore) / 1MB, 2)
+    Check 'setting changes while paused do not grow the watcher' ($grew -lt 1) "private memory grew $grew MB over 600 WM_SETTINGCHANGE"
+    Tests $dir @('send', 'resume') | Out-Null
+
+    # A program that reads the log the plain way refuses writers while it holds the file. This one holds it
+    # half of the time, 30 ms at a stretch.
+    $log = Join-Path $dir 'DiscordStreamMute.log'
+    $reader = Start-Process -FilePath powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command', "while (`$true) { try { `$held = [IO.File]::Open('$log', 'Open', 'Read', 'Read'); Start-Sleep -Milliseconds 30; `$held.Close() } catch { }; Start-Sleep -Milliseconds 30 }"
+    try {
+        Start-Sleep -Milliseconds 1500
+        $paused = Log-Count $dir '  Paused\.'; $resumed = Log-Count $dir '  Resumed\.'
+        for ($i = 0; $i -lt 8; $i++) { Tests $dir @('send', 'pause') | Out-Null; Tests $dir @('send', 'resume') | Out-Null }
+        Start-Sleep -Milliseconds 400
+        $paused = (Log-Count $dir '  Paused\.') - $paused; $resumed = (Log-Count $dir '  Resumed\.') - $resumed
+    }
+    finally { if (-not $reader.HasExited) { $reader.Kill() } }
+    Check 'no log line is lost while another program keeps reading the log' ($paused -eq 8 -and $resumed -eq 8) "8 pauses and 8 resumes while a reader held the log half of the time: $paused 'Paused.' and $resumed 'Resumed.' lines"
+    Tests $dir @('send', 'quit') | Out-Null
+    $watcher.WaitForExit(4000) | Out-Null
+    $first.Kill(); $second.Kill()
+
+    Write-Host "`n== Edges: removing an app entry =="
+    $apps = New-Copy 'edge-apps' @("device = $device", "app = $name", "app = $($name.Substring(0, 9))*")
+    $probe = Start-Probe $name
+    Wait-Until { (Probe-State $apps $name) } 3000 | Out-Null
+    Run (Join-Path $apps 'DiscordStreamMute.exe') @('--once') | Out-Null
+    $out = Tests $apps @('app', 'remove', "$($name.Substring(0, 9))*")
+    Check 'removing a pattern leaves an app muted that another entry still picks' ($out -match '^Unpicked' -and $out -notmatch 'unmuted' -and (Probe-State $apps $name) -eq 'muted') (($out -replace "`r?`n", ' / ') + "; probe $(Probe-State $apps $name)")
+    $out = Tests $apps @('app', 'remove', $name)
+    Check 'removing the last entry that picks it unmutes it' ($out -match "unmuted $name" -and (Probe-State $apps $name) -eq 'NOT muted') ($out -replace "`r?`n", ' / ')
+    $probe.Kill()
+
+    $idle = New-Copy 'edge-apps-idle' @('device = Made Up Headset', "app = $name", 'app = NoSuchApp')
+    $holder = Start-Process -FilePath (Join-Path $idle 'DsmCoreTests.exe') -ArgumentList 'hold-pass 20000' -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds 700
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $out = Tests $idle @('app', 'remove', 'NoSuchApp')
+    Check 'removing an app with nothing to unmute does not wait for a busy watcher' ($out -eq 'Unpicked' -and $clock.ElapsedMilliseconds -lt 3000) "$out after $($clock.ElapsedMilliseconds) ms, with the pass lock held"
+    if (-not $holder.HasExited) { $holder.Kill() }
+
+    Write-Host "`n== Edges: install =="
+    $tests = Join-Path $bin 'DsmCoreTests.exe'
+
+    # An uninstall run from the installed copy cannot delete its own exe.
+    $again = Join-Path $root 'edge-reinstall'
+    Run $tests @('install', $again, $tests) | Out-Null
+    $out = Run (Join-Path $again 'Installed\DiscordStreamMute.exe') @('uninstall', $again)
+    $left = @(Get-ChildItem (Join-Path $again 'Installed') | ForEach-Object { $_.Name }) -join ', '
+    $out = Run $tests @('install', $again, $tests)
+    $state = Run $tests @('state', $again)
+    Check 'installing again after an uninstall that left the exe is a first install: Start with Windows is on' ($left -match 'DiscordStreamMute.exe' -and $out -match 'It starts again at every login' -and $state -match 'Start with Windows: on' -and $state -match 'Startup\\Discord Stream Mute') "the uninstall left: $left; then: $(First-Line $out)"
+    Run $tests @('uninstall', $again) | Out-Null
+
+    # A folder reached through a junction. Windows reports a running exe under the folder's real path.
+    $real = Join-Path $root 'edge-real'
+    $link = Join-Path $root 'edge-link'
+    New-Item -ItemType Directory -Path (Join-Path $real 'Installed') | Out-Null
+    New-Item -ItemType Junction -Path $link -Target $real | Out-Null
+    Copy-Item -LiteralPath $tests -Destination (Join-Path $real 'Installed\DiscordStreamMute.exe')
+    Run $tests @('shortcut', $link, '--watch', $legacyDescription) | Out-Null
+    $old = Start-Watcher (Join-Path $link 'Installed') 'DiscordStreamMute.exe' '--watch legacy'
+    Start-Sleep -Milliseconds 500
+    $scopes = @((Run $tests @('state', $link)), (Run $tests @('state', $real)) | ForEach-Object { [regex]::Match($_, 'Scope:\s+(\S+)').Groups[1].Value })
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $out = Run $tests @('install', $link, $tests)
+    $state = Run $tests @('state', $link)
+    Check 'an upgrade from 1.1 through a junction finds the old watcher by its file, ends it and installs' ($out -match 'installed and running' -and (Gone $old.Id) -and $state -match 'Watcher:\s+Muting' -and $scopes[0] -eq $scopes[1]) "$(First-Line $out) after $($clock.ElapsedMilliseconds) ms; 1.1 stand-in gone: $(Gone $old.Id); scope by the junction $($scopes[0]), by the real path $($scopes[1])"
+    Get-Process | Where-Object { $_.Path -like "$real\*" } | Stop-Process -Force
+    Start-Sleep -Milliseconds 300
+    [IO.Directory]::Delete($link)
+
+    # The exe cannot be replaced: something the installer cannot end holds it open.
+    $stuck = Join-Path $root 'edge-copy-fails'
+    Run $tests @('install', $stuck, $tests) | Out-Null
+    $held = [IO.File]::Open((Join-Path $stuck 'Installed\DiscordStreamMute.exe'), 'Open', 'Read', 'Read')
+    try { $out = Run $tests @('install', $stuck, $tests) }
+    finally { $held.Close() }
+    $state = Run $tests @('state', $stuck)
+    Check 'an install that cannot replace the exe starts the installed watcher again and says so' ($out -match '^Error: .*The watcher that was installed is running again' -and $state -match 'Watcher:\s+Muting') (($out -replace "`r?`n", ' / ') + ' / ' + (($state -split "`r?`n") | Where-Object { $_ -match '^Watcher' }))
+    Run $tests @('uninstall', $stuck) | Out-Null
+
+    foreach ($sandbox in $again, $link, $real, $stuck) { Run $tests @('cleanup', $sandbox) | Out-Null }
+}
+
 New-Item -ItemType Directory -Path $bin | Out-Null
 try {
     $resources = Get-ChildItem -LiteralPath (Join-Path $repo 'assets') -Filter 'tray-*.ico' | ForEach-Object { "/resource:$($_.FullName),$($_.Name)" }
@@ -515,6 +636,7 @@ try {
     else { Write-Host "`nSKIP  the tray menu, a click on the icon and a watcher killed while paused: they show on screen (-OnScreen)" }
     if ($Only -contains 'Setup') { Scenario-Setup $device $observer }
     if ($Only -contains 'Locks') { Scenario-Locks @($connected | Where-Object { $_ -ne $device } | Select-Object -First 3) }
+    if ($Only -contains 'Edges') { Scenario-Edges $device }
 
     Write-Host ''
     $installedAfter = Installed-Status
