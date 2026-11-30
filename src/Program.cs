@@ -42,8 +42,8 @@ using System.Runtime.CompilerServices;
 [assembly: AssemblyTitle(DiscordStreamMute.App.Title)]
 [assembly: AssemblyDescription(DiscordStreamMute.App.Description)]
 [assembly: AssemblyProduct(DiscordStreamMute.App.Title)]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace DiscordStreamMute
 {
@@ -84,8 +84,8 @@ namespace DiscordStreamMute
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static int OpenWindow()
         {
-            Log.Write("Asked to open the window, which is not built yet.");
-            return 1;
+            Instance self = Instance.Self;
+            return MainWindow.Run(new LiveWorld(self), self.WindowMutex, self.WindowShowEvent);
         }
     }
 }
