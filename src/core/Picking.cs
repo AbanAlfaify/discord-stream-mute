@@ -41,11 +41,11 @@ namespace DiscordStreamMute
         // Sessions that were muted on what was just unpicked and are unmuted now.
         public List<SessionInfo> Unmuted = new List<SessionInfo>();
 
-        // After an unpick, or an app's removal, that had something to unmute:
-        // the watcher was stuck in a pass that began on the old settings, so
-        // it may mute there once more. It reads the new settings on its next
-        // pass and leaves the device alone from then on, but nothing unmutes
-        // it again.
+        // After an unpick, or an app's removal, that waited for the watcher:
+        // it was stuck in a pass that began on the old settings, so it may
+        // mute there once more. It reads the new settings on its next pass
+        // and leaves the device or app alone from then on, but nothing
+        // unmutes it again.
         public bool WatcherBusy;
 
         // After an unpick, or an app's removal: why the unmute that follows
@@ -59,8 +59,8 @@ namespace DiscordStreamMute
     // so call it off the UI thread. A call takes a few milliseconds as a
     // rule. It waits up to SettingsLock.WaitMs while another command holds
     // settings.txt, which is milliseconds too except during an uninstall, and
-    // an unpick that has something to unmute waits up to UnpickWaitMs more
-    // for a watcher that is stuck in a pass.
+    // an unpick or an app's removal that has a connected device to unmute on
+    // waits up to UnpickWaitMs more for a watcher that is stuck in a pass.
     internal static class DevicePicker
     {
         public const int UnpickWaitMs = 15000;
@@ -228,10 +228,9 @@ namespace DiscordStreamMute
     {
         // Adds or removes an app entry: a process name, with or without
         // ".exe", or a pattern. Removing one unmutes, once and on the picked
-        // devices, the apps that no remaining entry picks, and waits for the
-        // watcher only when the removed entry picked a session there, the way
-        // an unpick does. As there, nothing after the save throws. The result
-        // uses Picked, AlreadyPicked, Unpicked and NotPicked.
+        // devices, the apps that no remaining entry picks. As with an
+        // unpick, nothing after the save throws. The result uses Picked,
+        // AlreadyPicked, Unpicked and NotPicked.
         public static PickResult SetPicked(Instance instance, string name, bool picked)
         {
             string app = (name ?? "").Trim();
@@ -239,7 +238,6 @@ namespace DiscordStreamMute
             if (app.Length == 0) throw new InvalidOperationException("An app needs a name: its process name, such as Discord.");
 
             PickResult result = new PickResult();
-            bool dropped = false;
             Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
             {
                 int at = settings.Apps.FindIndex(delegate(string existing) { return string.Equals(existing, app, StringComparison.OrdinalIgnoreCase); });
@@ -254,21 +252,21 @@ namespace DiscordStreamMute
                     if (at >= 0) settings.Apps.RemoveAt(at);
                 }
                 if (result.Outcome == PickOutcome.Picked || result.Outcome == PickOutcome.Unpicked) result.Entries.Add(app);
-
-                // Muted or not: a pass that began on the old settings may still
-                // mute a session that is not muted yet, such as one that has
-                // just opened. Decided before the save, so a failure of
-                // Windows audio here saves nothing.
-                if (result.Outcome == PickOutcome.Unpicked) dropped = Dropped(settings, app, false).Count > 0;
             });
-            if (!dropped) return result;
+            if (result.Outcome != PickOutcome.Unpicked) return result;
             try { Unmute(instance, saved, app, result); }
             catch (Exception ex) { result.UnmuteProblem = ex.Message; }
             return result;
         }
 
+        // After the save, with SettingsLock let go. A pass that began on the
+        // old settings may still mute the app, also on a session that opens
+        // only now, so the removal waits for that pass whenever a picked
+        // device is connected, as an unpick does. Every later pass reads the
+        // new file. Then it unmutes what no remaining entry picks.
         private static void Unmute(Instance instance, Settings saved, string app, PickResult result)
         {
+            if (!DevicePicker.List(saved).Exists(delegate(DeviceInfo device) { return device.Connected && device.Picked; })) return;
             bool locked = instance.PassLock.Enter(DevicePicker.UnpickWaitMs);
             result.WatcherBusy = !locked;
             try
@@ -280,7 +278,7 @@ namespace DiscordStreamMute
                 if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
                 Settings only = new Settings();
                 only.Devices = now.Devices;
-                only.Apps = Dropped(now, app, true);
+                only.Apps = MutedAndDropped(now, app);
                 if (only.Apps.Count == 0) return;
                 foreach (SessionInfo s in Audio.Scan(only, Audio.ActionUnmute))
                 {
@@ -293,12 +291,11 @@ namespace DiscordStreamMute
             }
         }
 
-        // The process names with a session on a picked device that the
-        // removed entry picked and no remaining entry picks, all of them or
-        // only the muted ones. Decided per process and not per entry: with
-        // "Discord" and "Discord*" both saved, removing the pattern leaves
-        // Discord picked.
-        private static List<string> Dropped(Settings remaining, string removed, bool mutedOnly)
+        // The process names with a muted session on a picked device that the
+        // removed entry picked and no remaining entry picks. Decided per
+        // process and not per entry: with "Discord" and "Discord*" both
+        // saved, removing the pattern leaves Discord picked.
+        private static List<string> MutedAndDropped(Settings remaining, string removed)
         {
             Settings was = new Settings();
             was.Devices = remaining.Devices;
@@ -306,7 +303,7 @@ namespace DiscordStreamMute
             List<string> names = new List<string>();
             foreach (SessionInfo s in Audio.Scan(was, Audio.ActionReport))
             {
-                if (s.TargetDevice && s.TargetApp && (s.Muted || !mutedOnly) && !Audio.MatchesAny(remaining.Apps, s.App) && !names.Contains(s.App)) names.Add(s.App);
+                if (s.TargetDevice && s.TargetApp && s.Muted && !Audio.MatchesAny(remaining.Apps, s.App) && !names.Contains(s.App)) names.Add(s.App);
             }
             return names;
         }

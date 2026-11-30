@@ -128,10 +128,12 @@ namespace DiscordStreamMute.Tests
                 copy.World.Do(Command.App(copy.App + "B", false));
                 Snapshot s = copy.World.Read();
                 Equal("device = " + FakeDevice + " / app = " + copy.App, copy.Saved(), "the removal is saved");
-                True(!Failed(s), "a saved removal is not called failed: " + Problem(s));
+                Equal("NotUnmuted \"The audio service did not answer (forced by the test).\"", Problem(s), "a saved removal is not called failed: the unmute after the save met Windows audio failing");
                 Audio.WalkHook = null;
                 WindowView v = copy.Show(out s);
-                True(v.Status.Headline != "That change did not go through.", "once audio is back the window does not say the removal did not go through: " + v.Status.Headline + " " + v.Status.Sub);
+                Equal(copy.App + "B is removed.", v.Status.Headline, "once audio is back the window says the app is removed");
+                Equal("Windows audio did not answer, so " + copy.App + "B may still be muted. If you cannot hear it once audio is back, unmute it in the volume mixer.",
+                    v.Status.Sub, "and that it may still be muted");
             }
         }
 

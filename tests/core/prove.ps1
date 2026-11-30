@@ -599,6 +599,21 @@ function Scenario-Edges([string]$device) {
     Check 'removing an app that is not muted yet waits for a pass on the old settings, then unmutes' ($out -match "unmuted $name" -and $state -eq 'NOT muted') (($out -replace "`r?`n", ' / ') + "; probe $state once the pass is over")
     $probe.Kill()
 
+    # The same pass, and a session of the app that opens only after the removal was saved.
+    $late = New-Copy 'edge-apps-late' @("device = $device", "app = $name", 'app = NoSuchApp')
+    $lateFile = Join-Path $late 'settings.txt'
+    $pass = Start-Process -FilePath (Join-Path $late 'DsmCoreTests.exe') -ArgumentList 'stale-pass 3000' -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds 500
+    $removal = Start-Process -FilePath (Join-Path $late 'DsmCoreTests.exe') -ArgumentList "app remove $name" -RedirectStandardOutput (Join-Path $late 'removal.txt') -WindowStyle Hidden -PassThru
+    $saved = Wait-Until { try { [IO.File]::ReadAllText($lateFile) -notmatch "(?m)^app = $name\s*$" } catch { $false } } 3000 10
+    $probe = Start-Probe $name
+    $removal.WaitForExit(20000) | Out-Null
+    $pass.WaitForExit(5000) | Out-Null
+    $out = ([IO.File]::ReadAllText((Join-Path $late 'removal.txt'))).Trim()
+    $state = Probe-State $late $name
+    Check 'removing an app waits for a pass on the old settings also for a session that opens after the save, then unmutes it' ($saved -ge 0 -and $out -match "unmuted $name" -and $state -eq 'NOT muted') (($out -replace "`r?`n", ' / ') + "; saved $saved ms into the removal, then the probe started; probe $state once the pass is over")
+    $probe.Kill()
+
     $idle = New-Copy 'edge-apps-idle' @('device = Made Up Headset', "app = $name", 'app = NoSuchApp')
     $holder = Start-Process -FilePath (Join-Path $idle 'DsmCoreTests.exe') -ArgumentList 'hold-pass 20000' -WindowStyle Hidden -PassThru
     Start-Sleep -Milliseconds 700
