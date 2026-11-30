@@ -196,13 +196,11 @@ namespace DiscordStreamMute.Tests
             End(second);
 
             Section("A pick that does not go through cleanly");
-            string name, adapter;
-            DeviceSnapshot.SplitName(device, out name, out adapter);
             string was = Status();
             WriteSettings("*", appA);
             Until(delegate { return Status() != was; }, 3 * Second);
             Row().DoDefault();
-            ui = Until(delegate { return Status().StartsWith("Check this. " + name + " is still picked. It is covered by the pattern * in settings.txt."); }, 3 * Second);
+            ui = Until(delegate { return Status().StartsWith("Check this. " + device + " is still picked. It is covered by the pattern * in settings.txt."); }, 3 * Second);
             Check("unticking a device that a saved pattern still covers leaves it ticked and names the pattern",
                 ui >= 0 && RowIs(true, "Muted") && Muted(appA) == true && Saved().Contains("device = *"), Status() + "\n" + Describe(Row()) + "\nsettings.txt: " + Saved());
             WriteSettings(device, appA);
@@ -212,7 +210,7 @@ namespace DiscordStreamMute.Tests
             Process holder = Start(testsExe, "hold-pass 18000");
             Thread.Sleep(700);
             Row().DoDefault();
-            ui = Until(delegate { return Status().StartsWith("Check this. " + name + " is unpicked. Discord Stream Mute was busy"); }, 20 * Second);
+            ui = Until(delegate { return Status().StartsWith("Check this. " + device + " is unpicked. Discord Stream Mute was busy"); }, 20 * Second);
             Check("an unpick that finds the watcher busy for 15 s still unmutes, and says the watcher may mute once more",
                 ui > 14 * Second && ui < 19 * Second && Muted(appA) == false && RowIs(false, "Not muted"), "after " + ui + " ms: " + Status() + "\n" + Describe(Row()));
             End(holder);
