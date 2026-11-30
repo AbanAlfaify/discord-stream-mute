@@ -23,6 +23,9 @@
 //   key <virtual key>...       Key presses for the open tray menu.
 //   setting-change <times>     WM_SETTINGCHANGE, as Windows sends it to every top-level window.
 //   hold-pass <ms>             Holds the copy's PassLock, as a stuck watcher would.
+//   deny-pass <ms>             Creates the copy's PassLock so that no other process of this user may open
+//                              it, as an elevated watcher's is to a command that is not elevated. Prints
+//                              "denied" once it is in place.
 //   stale-pass <ms>            A pass that began on the old settings: takes the copy's PassLock,
 //                              reads settings.txt, waits, then mutes on what it read and lets go.
 //   suspend <pid> | unsuspend <pid>
@@ -38,6 +41,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Threading;
 using Microsoft.Win32;
@@ -106,6 +111,17 @@ namespace DiscordStreamMute
                 case "hold-pass":
                     Console.WriteLine(copy.PassLock.Enter(0) ? "holding" : "busy");
                     Thread.Sleep(int.Parse(args[1]));
+                    return 0;
+                case "deny-pass":
+                    MutexSecurity security = new MutexSecurity();
+                    security.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Deny));
+                    bool created;
+                    using (new Mutex(false, "Local\\" + App.Name + ".Pass" + copy.Scope, out created, security))
+                    {
+                        if (!created) return 1;
+                        Console.WriteLine("denied");
+                        Thread.Sleep(int.Parse(args[1]));
+                    }
                     return 0;
                 case "stale-pass":
                     if (!copy.PassLock.Enter(0)) return 1;

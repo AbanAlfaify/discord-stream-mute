@@ -182,10 +182,14 @@ namespace DiscordStreamMute
             });
             if (lostPick.Count == 0) return result;
 
-            bool locked = instance.PassLock.Enter(UnpickWaitMs);
-            result.WatcherBusy = !locked;
+            bool locked = false;
             try
             {
+                // Throws when this process may not open the lock, as with an
+                // elevated watcher's.
+                locked = instance.PassLock.Enter(UnpickWaitMs);
+                result.WatcherBusy = !locked;
+
                 // Read again: another command may have picked a device back
                 // since the save, and that one must stay muted.
                 Settings now;

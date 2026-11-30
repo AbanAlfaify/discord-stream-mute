@@ -637,6 +637,18 @@ function Scenario-Edges([string]$device) {
     Check 'removing an app with nothing to unmute does not wait for a busy watcher' ($out -eq 'Unpicked' -and $clock.ElapsedMilliseconds -lt 3000) "$out after $($clock.ElapsedMilliseconds) ms, with the pass lock held"
     if (-not $holder.HasExited) { $holder.Kill() }
 
+    # The unmute after the save cannot open the pass lock, as when the watcher was started as administrator.
+    $denied = New-Copy 'edge-denied' @("device = $device", 'app = DsmAudioProbe')
+    $ready = Join-Path $denied 'deny.txt'
+    $holder = Start-Process -FilePath (Join-Path $denied 'DsmCoreTests.exe') -ArgumentList 'deny-pass 20000' -RedirectStandardOutput $ready -WindowStyle Hidden -PassThru
+    # Read beside the writer, which keeps the file open.
+    Wait-Until { try { $stream = [IO.File]::Open($ready, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $stream).ReadToEnd() -match 'denied' } finally { $stream.Close() } } catch { $false } } 5000 | Out-Null
+    $out = Run (Join-Path $denied 'DiscordStreamMute.exe') @('--remove-device', $device)
+    $code = $LASTEXITCODE
+    if (-not $holder.HasExited) { $holder.Kill() }
+    $saved = ([IO.File]::ReadAllLines((Join-Path $denied 'settings.txt')) | Where-Object { $_ -match '^(device|app) =' }) -join ' / '
+    Check '--remove-device whose unmute may not open the pass lock is saved, warns and says how to unmute' ($code -eq 0 -and $out -match '(?m)^Unpicked: ' -and $out -match 'Warning: could not unmute \(Access to the path .* is denied\.\), so Discord may still be muted there\.' -and $out -match ([regex]::Escape("To unmute it: --unmute --device `"$device`"")) -and $out -notmatch '(?m)^Error:' -and $saved -eq 'app = DsmAudioProbe') ("exit ${code}: " + ($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
+
     Write-Host "`n== Edges: settings.txt deleted =="
     $deleted = New-Copy 'edge-deleted' @('device = Made Up Headset', 'app = DsmAudioProbe')
     $deletedExe = Join-Path $deleted 'DiscordStreamMute.exe'

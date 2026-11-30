@@ -56,6 +56,7 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: a tick while Windows audio fails", WorldPickWhileAudioFails);
             Test("LiveWorld: an app removal while Windows audio fails after the save", WorldRemoveAppWhileAudioFails);
             Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
+            Test("LiveWorld: an unpick or removal whose unmute may not open the pass lock", WorldUnmuteThatCannotOpenThePassLock);
             Test("LiveWorld: a failed tick is not shown once settings.txt is fixed", WorldFailedPickOutlivesItsCause);
             Test("LiveWorld: a read that cannot use audio or settings.txt neither keeps nor ends a failed tick's notice", WorldFailedPickSurvivesABadRead);
             Test("LiveWorld: an unpick or removal that may still be muted is not shown once it is picked again", WorldNotUnmutedEndsWhenPickedAgain);

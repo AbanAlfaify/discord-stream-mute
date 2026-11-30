@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 
 namespace DiscordStreamMute.Tests
@@ -160,6 +162,42 @@ namespace DiscordStreamMute.Tests
                 True(v.Status.Headline.EndsWith(" is unpicked."), "once audio is back the window says the device is unpicked: " + v.Status.Headline);
                 Equal("Windows audio did not answer, so Discord may still be muted there. If you cannot hear it once audio is back, unmute Discord in the volume mixer.",
                     v.Status.Sub, "and that Discord may still be muted there");
+            }
+        }
+
+        // The unmute after an unpick or an app's removal cannot open the copy's PassLock, as when an elevated
+        // watcher holds it. The change is saved, so it is not called failed, and the reason is not Windows audio.
+        private static void WorldUnmuteThatCannotOpenThePassLock()
+        {
+            string device = AnyDevice();
+            if (device == null)
+            {
+                Console.WriteLine("      skipped: this PC has no active playback device");
+                return;
+            }
+            using (ScratchCopy copy = new ScratchCopy("device = " + device, "app = {app}", "app = {app}B"))
+            using (new DeniedMutex("Local\\" + DiscordStreamMute.App.Name + ".Pass" + copy.Instance.Scope))
+            {
+                Snapshot s;
+                copy.Show(out s);
+                copy.World.Do(Command.Unpick(device));
+                WindowView v = copy.Show(out s);
+                Equal("app = " + copy.App + " / app = " + copy.App + "B", copy.Saved(), "the unpick is saved");
+                True(!Failed(s), "a saved unpick whose lock is denied is not called failed: " + Problem(s));
+                True(s.CommandProblem != null && !s.CommandProblem.AudioDown, "and Windows audio is not blamed: " + Problem(s));
+                True(v.Status.Headline.EndsWith(" is unpicked."), "the window says the device is unpicked: " + v.Status.Headline);
+                True(v.Status.Sub.StartsWith("The unmute did not run (Access to the path ") && v.Status.Sub.EndsWith(" is denied), so Discord may still be muted there. If you cannot hear it, unmute Discord in the volume mixer."),
+                    "and why the unmute did not run: " + v.Status.Sub);
+
+                copy.Write("device = " + device, "app = {app}", "app = {app}B");
+                copy.Show(out s);
+                copy.World.Do(Command.App(copy.App + "B", false));
+                v = copy.Show(out s);
+                Equal("device = " + device + " / app = " + copy.App, copy.Saved(), "the app's removal is saved");
+                True(s.CommandProblem != null && s.CommandProblem.Kind == CommandProblemKind.NotUnmuted && !s.CommandProblem.AudioDown, "its unmute did not run, and not for Windows audio: " + Problem(s));
+                Equal(copy.App + "B is removed.", v.Status.Headline, "the window says the app is removed");
+                True(v.Status.Sub.StartsWith("The unmute did not run (Access to the path ") && v.Status.Sub.EndsWith(" is denied), so " + copy.App + "B may still be muted. If you cannot hear it, unmute it in the volume mixer."),
+                    "and why the unmute did not run: " + v.Status.Sub);
             }
         }
 
@@ -434,6 +472,27 @@ namespace DiscordStreamMute.Tests
             {
                 stop = true;
                 thread.Join();
+            }
+        }
+
+        // A named mutex that the current user may not open, as one an elevated watcher created is to a window
+        // that is not elevated. This process holds the only handle, which the deny does not apply to.
+        private sealed class DeniedMutex : IDisposable
+        {
+            private readonly Mutex mutex;
+
+            public DeniedMutex(string name)
+            {
+                MutexSecurity security = new MutexSecurity();
+                security.AddAccessRule(new MutexAccessRule(WindowsIdentity.GetCurrent().User, MutexRights.FullControl, AccessControlType.Deny));
+                bool created;
+                mutex = new Mutex(false, name, out created, security);
+                if (!created) throw new InvalidOperationException(name + " exists already, so it cannot be made one this user may not open.");
+            }
+
+            public void Dispose()
+            {
+                mutex.Dispose();
             }
         }
 
