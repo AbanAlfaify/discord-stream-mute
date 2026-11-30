@@ -64,10 +64,10 @@ namespace DiscordStreamMute
             // 1 = NIF_MESSAGE, 2 = NIF_ICON, 4 = NIF_TIP, 0x80 = NIF_SHOWTIP
             data.uFlags = 1 | 2 | 4 | 0x80;
             data.uCallbackMessage = CallbackMessage;
-            // Loaded again only for another mode or taskbar colour. While
-            // paused no pass runs and nothing collects what a load leaves, so
-            // loading on every call let it pile up (measured: 6 MB of private
-            // memory after 1200 setting-change messages).
+            // Loaded again only for another mode or taskbar colour. Loading
+            // on every call let the loads pile up between collections, as
+            // setting-change messages start no pass (measured: 6 MB of
+            // private memory after 1200 of them, paused).
             bool light = LightTaskbar();
             bool sameIcon = icon != IntPtr.Zero && iconMode == mode && iconLight == light;
             data.hIcon = sameIcon ? icon : LoadIcon(mode, light);

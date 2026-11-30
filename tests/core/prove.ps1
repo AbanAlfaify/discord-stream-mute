@@ -596,7 +596,8 @@ function Scenario-Edges([string]$device) {
     $answer = Tests $dir @('send', 'pause')
     Check 'asking again pauses once the unmute works' ($answer -eq 'Paused' -and (Probe-State $dir $name) -eq 'NOT muted') "answer $answer, probe $(Probe-State $dir $name)"
 
-    # While paused nothing collects garbage, so a reload of the icon per setting change used to pile up.
+    # A reload of the icon on every setting change used to pile up, back when a paused watcher ran no passes and
+    # so collected nothing. Setting changes start no pass, so they still arrive between collections.
     $watcher.Refresh(); $privateBefore = $watcher.PrivateMemorySize64
     Tests $dir @('setting-change', '600') | Out-Null
     $watcher.Refresh(); $grew = [Math]::Round(($watcher.PrivateMemorySize64 - $privateBefore) / 1MB, 2)

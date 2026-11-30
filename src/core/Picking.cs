@@ -56,9 +56,9 @@ namespace DiscordStreamMute
 
         // After an unpick, or an app's removal, that waited for the watcher:
         // it was stuck in a pass that began on the old settings, so it may
-        // mute there once more. It reads the new settings on its next pass
-        // and leaves the device or app alone from then on, but nothing
-        // unmutes it again.
+        // mute there once more. It reads the new settings on its next pass.
+        // On an unpicked device it kept muted, that pass unmutes the apps
+        // again. A removed app is no longer one it unmutes, so nothing does.
         public bool WatcherBusy;
 
         // After an unpick, or an app's removal: what stopped the unmute that

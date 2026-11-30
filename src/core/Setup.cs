@@ -204,7 +204,8 @@ namespace DiscordStreamMute
                 }
                 catch (Exception ex) { problem = ex.Message; }
                 // Windows keeps a mute for each app's exe and device, and
-                // only a session that plays can be unmuted.
+                // only a session that exists can be unmuted: the app is open
+                // and has played on that device since it started.
                 if (problem != null) notes.Add("Could not unmute (" + problem + "). Anything the watcher muted stays muted, even after the app restarts, until it updates or you unmute it in the volume mixer while it plays.");
                 else if (picked) notes.Add("Where Discord was not playing on a picked device, it may stay muted: Windows starts it muted there until it updates, or until you unmute it in the volume mixer while it plays.");
 
