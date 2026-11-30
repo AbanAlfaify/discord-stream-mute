@@ -231,7 +231,7 @@ namespace DiscordStreamMute.Tests
             Count rescale = Sample("  " + 400 * scale + " DPI changes");
             NoGrowth("DPI changes", retheme, rescale, 4, 4, 4096, 1);
 
-            Font held = ((InputBox)Get(Get(w, "apps"), "input")).Box.Font;
+            Font held = ((DraftBox)Get(Get(w, "apps"), "box")).Font;
             if (!ReferenceEquals(held, Get(w, "boxFont"))) Fail("after theme and DPI changes the field's font is not the one the window owns");
             CloseAndCheck(w);
             Sample("  closed");
@@ -250,7 +250,7 @@ namespace DiscordStreamMute.Tests
                 SetAdding(w, true);
                 Pump(100);
                 if (thrown.Count > before) Fail("opening Add app after switching to " + next.Name + " threw");
-                DraftBox box = ((InputBox)Get(Get(w, "apps"), "input")).Box;
+                DraftBox box = (DraftBox)Get(Get(w, "apps"), "box");
                 try
                 {
                     IntPtr font = box.Font.ToHfont();

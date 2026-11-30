@@ -144,6 +144,8 @@ namespace DiscordStreamMute.Tests
             Acc field = s.Focused();
             if (field == null || field.Role != AccRole.Text) Fail("Add app did not put focus in the field");
             if (field.Help != "Process name, like Spotify") Fail("the field's help is \"" + field.Help + "\", not its placeholder");
+            Acc parent = Win.AccFromWindow(Win.GetParent(field.Hwnd));
+            if (parent == null || parent.Role != AccRole.Grouping) Fail("the field sits in a wrapper that screen readers list as a nameless pane");
 
             s.Events.Clear();
             s.Key(0x1B);

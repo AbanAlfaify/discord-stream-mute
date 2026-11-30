@@ -978,78 +978,12 @@ namespace DiscordStreamMute
         }
     }
 
-    // The field around a DraftBox: 32 high, the Field token, a 1 px Control
-    // border that turns into the focus ring or a warning.
-    internal sealed class InputBox : Control
-    {
-        public readonly DraftBox Box = new DraftBox();
-        public bool Warns;
-        private readonly Skin skin;
-
-        public InputBox(Skin skin)
-        {
-            this.skin = skin;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Selectable, false);
-            TabStop = false;
-            Box.BorderStyle = BorderStyle.None;
-            Box.Skin = skin;
-            Box.Placeholder = "Process name, like Spotify";
-            Box.AccessibleName = "Apps to mute";
-            Box.GotFocus += delegate { Invalidate(); };
-            Box.LostFocus += delegate { Invalidate(); };
-            Controls.Add(Box);
-        }
-
-        public void Restyle()
-        {
-            Box.BackColor = skin.Theme.Field;
-            Box.ForeColor = skin.Theme.Text;
-            Invalidate();
-        }
-
-        // False when the box kept its font because the new one equals it.
-        public bool SetFont(Font font)
-        {
-            Box.Font = font;
-            Arrange();
-            return ReferenceEquals(Box.Font, font);
-        }
-
-        protected override void OnResize(EventArgs e)
-        {
-            base.OnResize(e);
-            Arrange();
-        }
-
-        private void Arrange()
-        {
-            Metrics m = skin.M;
-            int pad = m.Px(8);
-            int height = Box.PreferredHeight;
-            Box.Bounds = new Rectangle(pad, (Height - height) / 2, Math.Max(1, Width - 2 * pad), height);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            Theme t = skin.Theme;
-            Metrics m = skin.M;
-            g.Clear(t.Ground);
-            Glyphs.FillRounded(g, t.Field, ClientRectangle, m.Pxf(4));
-            if (!Box.Focused)
-            {
-                Glyphs.StrokeRounded(g, Warns ? t.Warning : t.Control, ClientRectangle, m.Pxf(4), m.Px(1));
-                return;
-            }
-            Glyphs.StrokeRounded(g, t.Focus, ClientRectangle, m.Pxf(4), m.Px(2));
-            // The field keeps focus after a refused Enter, so the warning goes just inside the ring.
-            if (Warns) Glyphs.StrokeRounded(g, t.Warning, Rectangle.Inflate(ClientRectangle, -m.Px(2), -m.Px(2)), m.Pxf(2), m.Px(1));
-        }
-    }
-
     // "Apps to mute": the names, a remove button for each but the first,
-    // "Add app", and the inline TextBox that replaces them while adding.
+    // "Add app", and the inline field that replaces them while adding. The
+    // field's fill and border are painted here around the TextBox, so no
+    // wrapper window shows up as a nameless pane to screen readers: 32 high,
+    // the Field token, a 1 px Control border that turns into the focus ring
+    // or a warning.
     internal sealed class AppsLine : Control
     {
         public event Action<string> AppAdded;
@@ -1058,7 +992,8 @@ namespace DiscordStreamMute
 
         private readonly Skin skin;
         private readonly ActionButton add, confirm, cancel;
-        private readonly InputBox input;
+        private readonly DraftBox box = new DraftBox();
+        private Rectangle field;
         private readonly List<ActionButton> removes = new List<ActionButton>();
         private List<string> apps = new List<string>();
         private readonly List<KeyValuePair<string, Point>> names = new List<KeyValuePair<string, Point>>();
@@ -1082,10 +1017,15 @@ namespace DiscordStreamMute
             confirm.Click += delegate { Commit(); };
             cancel = Quiet("Cancel", true, 32);
             cancel.Click += delegate { Close(); };
-            input = new InputBox(skin);
-            input.Box.Commit += Commit;
-            input.Box.Abandon += Close;
-            input.Box.TextChanged += delegate
+            box.BorderStyle = BorderStyle.None;
+            box.Skin = skin;
+            box.Placeholder = "Process name, like Spotify";
+            box.AccessibleName = "Apps to mute";
+            box.GotFocus += delegate { Invalidate(); };
+            box.LostFocus += delegate { Invalidate(); };
+            box.Commit += Commit;
+            box.Abandon += Close;
+            box.TextChanged += delegate
             {
                 if (error == null) return;
                 SetError(null);
@@ -1102,10 +1042,9 @@ namespace DiscordStreamMute
         private void SetError(string text)
         {
             error = text;
-            input.Box.Error = text;
-            input.Box.AccessibleDescription = text;
-            input.Warns = text != null;
-            input.Invalidate();
+            box.Error = text;
+            box.AccessibleDescription = text;
+            Invalidate();
         }
 
         private ActionButton Quiet(string text, bool muted, int faceHeight)
@@ -1148,8 +1087,8 @@ namespace DiscordStreamMute
         private void Open()
         {
             adding = true;
-            input.Box.Text = "";
-            Rebuild(input.Box);
+            box.Text = "";
+            Rebuild(box);
         }
 
         private void Close()
@@ -1163,11 +1102,11 @@ namespace DiscordStreamMute
         private void Commit()
         {
             string name;
-            string problem = Presenter.CheckApp(input.Box.Text, apps, out name);
+            string problem = Presenter.CheckApp(box.Text, apps, out name);
             if (problem != null)
             {
                 SetError(problem);
-                input.Box.Announce(problem);
+                box.Announce(problem);
                 Changed();
                 Invalidate();
                 return;
@@ -1191,7 +1130,7 @@ namespace DiscordStreamMute
             List<Control> wanted = new List<Control>();
             if (adding)
             {
-                wanted.Add(input);
+                wanted.Add(box);
                 wanted.Add(confirm);
                 wanted.Add(cancel);
             }
@@ -1222,15 +1161,16 @@ namespace DiscordStreamMute
 
         public void Restyle()
         {
-            input.Restyle();
+            box.BackColor = skin.Theme.Field;
+            box.ForeColor = skin.Theme.Text;
             Invalidate(true);
         }
 
         public bool SetFont(Font font)
         {
-            bool taken = input.SetFont(font);
+            box.Font = font;
             Arrange();
-            return taken;
+            return ReferenceEquals(box.Font, font);
         }
 
         // Right-aligned to the face edge at Width - inset. Names are painted,
@@ -1250,7 +1190,9 @@ namespace DiscordStreamMute
                 x -= m.Px(8) + confirm.Preferred.Width - 2 * inset;
                 confirm.PlaceFace(x, (row - m.Px(32)) / 2);
                 x -= m.Px(8) + m.Px(184);
-                input.Bounds = new Rectangle(x, (row - m.Px(32)) / 2, m.Px(184), m.Px(32));
+                field = new Rectangle(x, (row - m.Px(32)) / 2, m.Px(184), m.Px(32));
+                int pad = m.Px(8), height = box.PreferredHeight;
+                box.Bounds = new Rectangle(field.X + pad, field.Y + (field.Height - height) / 2, Math.Max(1, field.Width - 2 * pad), height);
             }
             else
             {
@@ -1292,6 +1234,17 @@ namespace DiscordStreamMute
             int row = m.Px(40);
             int line = ink.LineHeight(TextRole.Body);
             ink.Draw(g, "Apps to mute", TextRole.Body, t.Text2, new Rectangle(inset, (row - line) / 2, Width, line), false);
+            if (adding)
+            {
+                Glyphs.FillRounded(g, t.Field, field, m.Pxf(4));
+                if (!box.Focused) Glyphs.StrokeRounded(g, error != null ? t.Warning : t.Control, field, m.Pxf(4), m.Px(1));
+                else
+                {
+                    Glyphs.StrokeRounded(g, t.Focus, field, m.Pxf(4), m.Px(2));
+                    // The field keeps focus after a refused Enter, so the warning goes just inside the ring.
+                    if (error != null) Glyphs.StrokeRounded(g, t.Warning, Rectangle.Inflate(field, -m.Px(2), -m.Px(2)), m.Pxf(2), m.Px(1));
+                }
+            }
             foreach (KeyValuePair<string, Point> name in names)
             {
                 ink.Draw(g, name.Key, TextRole.Body, t.Text, new Rectangle(name.Value, new Size(ink.Width(name.Key, TextRole.Body) + 2, line)), false);
@@ -1299,7 +1252,7 @@ namespace DiscordStreamMute
             if (error != null)
             {
                 int width = ink.Width(error, TextRole.Caption);
-                ink.Draw(g, error, TextRole.Caption, t.Warning, new Rectangle(input.Left, row, width + 2, ink.LineHeight(TextRole.Caption)), false);
+                ink.Draw(g, error, TextRole.Caption, t.Warning, new Rectangle(field.Left, row, width + 2, ink.LineHeight(TextRole.Caption)), false);
             }
         }
     }
