@@ -9,7 +9,9 @@
 # has its own watcher, locks and settings.txt, and its settings name only DsmAudioProbe, a silent stand-in that
 # tools\AudioProbe.cs builds. Setup runs through DsmCoreTests.exe against sandbox folders, never the real
 # Startup folder or Start menu. The one setup case that would leave Discord's own devices in a settings.txt
-# installs a stand-in watcher that cannot mute. The installed copy's --status is compared before and after.
+# installs a stand-in watcher that cannot mute. The installed copy's processes and files, the Start menu and
+# Startup entries, and Discord's mute state on every playback device are compared before and after, read
+# without running the installed exe.
 #
 # A run shows nothing on screen: every process starts hidden, no command prints into a message box, and the
 # tray icon is up only for the seconds a check needs, in the hidden part of the notification area. -OnScreen
@@ -119,18 +121,39 @@ function Gone([int]$processId) {
     return $null -eq (Get-Process -Id $processId -ErrorAction SilentlyContinue)
 }
 
-function Installed-Status {
-    $installed = Join-Path $env:LOCALAPPDATA 'DiscordStreamMute\DiscordStreamMute.exe'
-    if (-not (Test-Path -LiteralPath $installed)) { return 'not installed' }
-    $running = @(Get-Process -Name DiscordStreamMute -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed } | ForEach-Object { $_.Id })
-    # Each device and the mute state of each session on it. Not whether a session is playing: that changes
-    # whenever someone talks.
-    $sessions = foreach ($line in ((Run $installed @('--status')) -split "`r?`n")) {
-        if ($line -match '^Recent log') { break }
-        if ($line -match '^\s+(\S+)\s+pid (\d+).*?(NOT muted|muted)') { "$($Matches[1]) $($Matches[2]) $($Matches[3])" }
-        elseif ($line -match '^\S' -and $line -notmatch '^(Watcher|Login entry|Settings):') { $line.Trim() }
+# What a run must leave as it was: the installed copy's processes and files, the Start menu and Startup
+# entries, and Discord's mute state on every playback device. Read without running the installed exe or
+# asking its watcher anything: Discord's sessions come from a scratch copy's --list over every device.
+function Outside-State {
+    $installedDir = Join-Path $env:LOCALAPPDATA 'DiscordStreamMute'
+    $installed = Join-Path $installedDir 'DiscordStreamMute.exe'
+    $running = @(Get-Process -Name DiscordStreamMute -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $installed } | ForEach-Object { $_.Id } | Sort-Object)
+    $links = @(Get-ChildItem -Path ([Environment]::GetFolderPath('Startup')), ([Environment]::GetFolderPath('Programs')) -Filter 'Discord Stream Mute*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $files = foreach ($file in @($installed, (Join-Path $installedDir 'settings.txt')) + $links) {
+        $info = New-Object IO.FileInfo $file
+        $name = "$($info.Directory.Name)\$($info.Name)"
+        if ($info.Exists) { "$name $($info.Length) $($info.LastWriteTimeUtc.ToString('o'))" } else { "$name absent" }
     }
-    return "installed watcher pid $($running -join ','); " + ($sessions -join ' / ')
+    # Mute state only: whether a session is playing changes whenever someone talks.
+    $discord = [ordered]@{}
+    $device = ''
+    foreach ($line in ((Run (Join-Path $outsideReader 'DiscordStreamMute.exe') @('--list', '--device', '*', '--app', 'Discord')) -split "`r?`n")) {
+        if ($line -match '^\[.\] (.+?)(\s{3}\(.*)?$') { $device = $Matches[1] }
+        elseif ($line -match '^\s+(\[x\] )?\s*Discord\s+pid (\d+)\s.*?(NOT muted|muted)\s*$') { $discord["$device, pid $($Matches[2])"] = $Matches[3] }
+    }
+    return [pscustomobject]@{ Facts = "installed watcher pid $($running -join ','); " + ($files -join ' / '); Discord = $discord }
+}
+
+function Describe-Outside($state) {
+    return $state.Facts + "; Discord sessions $($state.Discord.Count) [" + (($state.Discord.Keys | ForEach-Object { "$_ $($state.Discord[$_])" }) -join '; ') + ']'
+}
+
+# Discord may open or close a session of its own during a run. One that was there both times must not have changed.
+function Same-Outside($before, $after) {
+    foreach ($key in $before.Discord.Keys) {
+        if ($after.Discord.Contains($key) -and $after.Discord[$key] -ne $before.Discord[$key]) { return $false }
+    }
+    return $before.Facts -eq $after.Facts
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -612,9 +635,13 @@ try {
     $log = & $csc /nologo /target:exe /platform:x64 "/out:$bin\DsmAudioProbe.exe" "$repo\tools\AudioProbe.cs" 2>&1
     if ($LASTEXITCODE -ne 0) { $log | Out-Host; throw 'DsmAudioProbe.exe did not build' }
 
-    $installedBefore = Installed-Status
+    $outsideReader = Join-Path $root 'outside-reader'
+    New-Item -ItemType Directory -Path $outsideReader | Out-Null
+    Copy-Item -LiteralPath $exePath -Destination (Join-Path $outsideReader 'DiscordStreamMute.exe')
+    [IO.File]::WriteAllText((Join-Path $outsideReader 'settings.txt'), "app = DsmNothingHere`n")
+    $outsideBefore = Outside-State
     Write-Host "Scratch folder: $root"
-    Write-Host "Before: $installedBefore"
+    Write-Host "Before: $(Describe-Outside $outsideBefore)"
 
     $probe = Start-Probe
     $observer = New-Copy 'observer' @('app = DsmAudioProbe')
@@ -639,9 +666,9 @@ try {
     if ($Only -contains 'Edges') { Scenario-Edges $device }
 
     Write-Host ''
-    $installedAfter = Installed-Status
-    Write-Host "After:  $installedAfter"
-    Check 'the installed copy and Discord are as they were' ($installedAfter -eq $installedBefore)
+    $outsideAfter = Outside-State
+    Write-Host "After:  $(Describe-Outside $outsideAfter)"
+    Check 'the installed copy and Discord are as they were' (Same-Outside $outsideBefore $outsideAfter)
 }
 finally {
     # By path, never by name: every other copy on this PC is called DiscordStreamMute.exe too.
