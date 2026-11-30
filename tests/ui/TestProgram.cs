@@ -9,11 +9,11 @@ namespace DiscordStreamMute.Tests
     // /main:DiscordStreamMute.Tests.TestProgram), so the shipped exe has no test modes.
     //
     //   unit                               the presenter tests
-    //   window <fixture> [--theme dark|light|contrast] [--scale 100|150] [--ready <event>]
+    //   window <fixture> [--theme dark|light|contrast] [--scale 100|150] [--ready <event>] [--tab-order <file>]
     //                                      the real MainWindow over a fixture, off-screen and never activated
     //   shots <out folder> [fixture]       every fixture (or one) as PNGs, captured from outside, plus the invariants
     //   msaa <fixture>                     drive one window through MSAA and print what it reads
-    //   icon <path>                        write assetspp.ico
+    //   icon <path>                        write assets/app.ico
     internal static class TestProgram
     {
         [STAThread]
@@ -33,7 +33,7 @@ namespace DiscordStreamMute.Tests
                 Console.WriteLine("Error: " + ex);
                 return 1;
             }
-            Console.WriteLine("DiscordStreamMute.Tests.exe unit | window <fixture> [--theme t] [--scale s] | shots <folder> [fixture] | msaa <fixture> | icon <path>");
+            Console.WriteLine("DiscordStreamMute.Tests.exe unit | window <fixture> [--theme t] [--scale s] [--ready e] [--tab-order f] | shots <folder> [fixture] | msaa <fixture> | icon <path>");
             Console.WriteLine("Fixtures: " + string.Join(", ", FixtureWorld.Fixtures));
             return 2;
         }

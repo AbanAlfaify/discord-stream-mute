@@ -640,11 +640,6 @@ namespace DiscordStreamMute
             get { return rows.Values; }
         }
 
-        public FoldButton Fold
-        {
-            get { return fold; }
-        }
-
         public void Show(WindowView view)
         {
             items.Clear();
@@ -849,11 +844,6 @@ namespace DiscordStreamMute
         {
             e.Graphics.Clear(skin.Theme.Ground);
         }
-
-        public void Repaint()
-        {
-            Invalidate(true);
-        }
     }
 
     // A TextBox whose placeholder is painted in the Placeholder token, and
@@ -1022,16 +1012,6 @@ namespace DiscordStreamMute
             b.Muted = muted;
             b.Text = text;
             return b;
-        }
-
-        public bool Adding
-        {
-            get { return adding; }
-        }
-
-        public InputBox Input
-        {
-            get { return input; }
         }
 
         public int DesiredHeight

@@ -136,7 +136,6 @@ namespace DiscordStreamMute
             // font's ascent plus descent in the line box.
             public int Baseline;
             public int Ascent;
-            public string Name;
         }
 
         private static readonly string[] Wanted =
@@ -185,18 +184,12 @@ namespace DiscordStreamMute
             }
             Face face = new Face();
             face.Font = font;
-            face.Name = actual.ToString();
             return face;
         }
 
         private static string First31(string s)
         {
             return s.Length > 31 ? s.Substring(0, 31) : s;
-        }
-
-        public string FaceName(TextRole role)
-        {
-            return faces[(int)role].Name;
         }
 
         public IntPtr Handle(TextRole role)

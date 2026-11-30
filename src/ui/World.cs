@@ -1,7 +1,3 @@
-// LiveWorld is the shipped exe's only writer of these fields and does not exist
-// yet. Remove this when it does.
-#pragma warning disable 649
-
 using System;
 using System.Collections.Generic;
 
