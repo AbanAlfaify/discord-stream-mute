@@ -232,6 +232,16 @@ function Scenario-Watcher([string]$device) {
     $ms = Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe .*\[startup\]') -gt 0 } 3000
     Check 'the startup pass mutes the probe' ($ms -ge 0 -and (Probe-State $dir) -eq 'muted') ((Log-Lines $dir | Select-Object -Last 1))
     Check '--status says running, muting' ((First-Line (Run $exe @('--status'))) -match 'running, muting') (First-Line (Run $exe @('--status')))
+    # An elevated watcher that kept settings.txt's lock open would block every pick that is not elevated.
+    $settingsLock = Tests $dir @('exists', 'Settings'); $passLock = Tests $dir @('exists', 'Pass')
+    # One that starts with no settings.txt takes the lock to start the file.
+    $bare = New-Copy 'watcher-no-file'
+    Start-Watcher $bare | Out-Null
+    $made = Wait-Until { Test-Path -LiteralPath (Join-Path $bare 'settings.txt') } 3000
+    Start-Sleep -Milliseconds 300
+    $bareLock = Tests $bare @('exists', 'Settings')
+    Run (Join-Path $bare 'DiscordStreamMute.exe') @('--stop') | Out-Null
+    Check 'a running watcher keeps the lock on settings.txt closed between uses' ($settingsLock -eq 'False' -and $passLock -eq 'True' -and $made -ge 0 -and $bareLock -eq 'False') "the Settings mutex exists: $settingsLock, and for a watcher that started settings.txt: $bareLock (file after $made ms); the Pass mutex, which the watcher keeps: $passLock"
 
     $script:probes[-1].Kill()
     $second = Start-Probe

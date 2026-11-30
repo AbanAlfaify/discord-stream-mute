@@ -28,6 +28,7 @@
 //                              "denied" once it is in place.
 //   stale-pass <ms>            A pass that began on the old settings: takes the copy's PassLock,
 //                              reads settings.txt, waits, then mutes on what it read and lets go.
+//   exists <Watcher|Pass|Settings>   Whether the copy's named mutex of that kind exists now.
 //   suspend <pid> | unsuspend <pid>
 //   app add|remove <name>      AppPicker.SetPicked.
 //   install <root> <exe> [--device X] [--app Y]    Setup.Install into the sandbox <root>.
@@ -134,6 +135,16 @@ namespace DiscordStreamMute
                         Audio.Scan(read, Audio.ActionMute);
                     }
                     finally { copy.PassLock.Exit(); }
+                    return 0;
+                case "exists":
+                    Mutex existing;
+                    try
+                    {
+                        bool exists = Mutex.TryOpenExisting("Local\\" + App.Name + "." + args[1] + copy.Scope, out existing);
+                        if (exists) existing.Dispose();
+                        Console.WriteLine(exists);
+                    }
+                    catch (UnauthorizedAccessException) { Console.WriteLine("True (denied)"); }
                     return 0;
                 case "suspend":
                 case "unsuspend":

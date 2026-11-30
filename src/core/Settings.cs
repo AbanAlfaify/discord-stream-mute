@@ -275,8 +275,10 @@ namespace DiscordStreamMute
             string problem = null;
             try
             {
-                // A watcher that starts with no file starts one, with nothing picked.
-                SettingsFile.CreateIfMissing(instance, SettingsFile.Defaults());
+                // A watcher that starts with no file starts one, with nothing
+                // picked. With a file it takes no lock: one that another
+                // process holds would hold up the start, or fail it.
+                if (!File.Exists(FilePath)) SettingsFile.CreateIfMissing(instance, SettingsFile.Defaults());
                 SettingsFile.TryRead(FilePath, out read, out problem);
             }
             catch (Exception ex) { problem = ex.Message; }

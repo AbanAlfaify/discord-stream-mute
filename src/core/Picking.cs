@@ -326,6 +326,10 @@ namespace DiscordStreamMute
     // The two are never held together: a writer lets go of this one before it
     // waits for PassLock, so a watcher stuck in a pass delays one unmute and
     // never another command's save.
+    //
+    // Opened for each use and closed after it. A process that kept it open,
+    // such as a watcher started as administrator, would keep every process
+    // that is not elevated from opening it, and so from saving a pick.
     internal sealed class SettingsLock
     {
         // Every holder is done in milliseconds but an uninstall, which stops
@@ -342,19 +346,27 @@ namespace DiscordStreamMute
 
         public void Enter()
         {
-            if (mutex == null) mutex = new Mutex(false, name);
+            Mutex opened = new Mutex(false, name);
             try
             {
-                if (!mutex.WaitOne(WaitMs)) throw new TimeoutException("Another Discord Stream Mute command is still changing " + SettingsFile.FileName + ". Try again.");
+                if (!opened.WaitOne(WaitMs)) throw new TimeoutException("Another Discord Stream Mute command is still changing " + SettingsFile.FileName + ". Try again.");
             }
             // The last holder died. Its save is a single rename, so the file
             // is whole either way.
             catch (AbandonedMutexException) { }
+            catch
+            {
+                opened.Dispose();
+                throw;
+            }
+            mutex = opened;
         }
 
         public void Exit()
         {
             mutex.ReleaseMutex();
+            mutex.Dispose();
+            mutex = null;
         }
     }
 
