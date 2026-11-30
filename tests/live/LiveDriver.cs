@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -133,10 +134,11 @@ namespace DiscordStreamMute.Tests
         }
 
         // The watcher's log line for unmuting this probe's session on the
-        // event of the session opening, or null.
-        private string SessionEventUnmute(Process probe)
+        // event of the session opening, or null. Not exact, also in a
+        // follow-up of that event.
+        private string SessionEventUnmute(Process probe, bool exact)
         {
-            string line = LastLogged("Unmuted " + appA + " \\(pid " + probe.Id + "\\) on .*\\[session event");
+            string line = LastLogged("Unmuted " + appA + " \\(pid " + probe.Id + "\\) on .*\\[session event" + (exact ? "\\]" : ""));
             return line == "(nothing)" ? null : line;
         }
 
@@ -219,7 +221,7 @@ namespace DiscordStreamMute.Tests
                 Thread.Sleep(Second);
                 bool stays = Muted(appA) == false;
                 int row = Until(delegate { return RowIs(true, "Paused") && Status() == "Paused. Discord is not muted anywhere. Your playback device will be muted again when you resume, or the next time you sign in."; }, 3 * Second);
-                unmute = SessionEventUnmute(probe);
+                unmute = SessionEventUnmute(probe, false);
                 evidence = "try " + attempt + ": paused after " + ui + " ms; the driver's first read: " + Opened(opened) + "; read not muted " + ms + " ms later, and still a second after: " + stays
                     + "\nlog: " + (unmute ?? "no unmute of pid " + probe.Id + " on a session event") + "\n" + Status() + "\n" + Describe(Row());
                 if (unmute != null || opened == true)
@@ -272,23 +274,29 @@ namespace DiscordStreamMute.Tests
             Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
 
             // The watcher has kept the probe muted on the device, so it ends that mute once the device is let go,
-            // on the event of the session opening and so well before the 5 s safety scan.
+            // on the event of the session opening and so well before the 5 s safety scan. Only the pass of that
+            // event counts, not a follow-up: a follow-up of the untick's own pass would reach the session too.
             name = "unticked while the probe is closed, its next session on that device opens muted and the watcher unmutes it as it opens";
             for (int attempt = 1; attempt <= Tries; attempt++)
             {
                 End(probe);
+                int changes = Logged("  Settings changed\\. ");
                 Row().DoDefault();
                 ui = Until(delegate { return Status().StartsWith("Not set up. ") && !Saved().Contains("device = " + device); }, 3 * Second);
-                // Past the follow-ups of the pass the untick started, so only the event of the session opening, or
-                // the safety scan, can bring a pass that reaches the new session.
-                Thread.Sleep(1500);
+                // 1.5 s after the watcher read the untick, past the follow-ups of that pass at 250 and 1250 ms.
+                Until(delegate { return Logged("  Settings changed\\. ") > changes; }, 3 * Second);
+                string changed = LastLogged("  Settings changed\\. ");
+                DateTime read;
+                if (!DateTime.TryParseExact(changed.Length >= 23 ? changed.Substring(0, 23) : "", "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture, DateTimeStyles.None, out read)) read = DateTime.Now;
+                int rest = 1500 - (int)(DateTime.Now - read).TotalMilliseconds;
+                if (rest > 0) Thread.Sleep(rest);
                 probe = Start(Path.Combine(folder, appA + ".exe"), "");
                 opened = null;
                 Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
                 ms = Until(delegate { return Muted(appA) == false; }, 7 * Second);
                 Thread.Sleep(Second);
                 bool stays = Muted(appA) == false;
-                unmute = SessionEventUnmute(probe);
+                unmute = SessionEventUnmute(probe, true);
                 evidence = "try " + attempt + ": unpicked after " + ui + " ms; the driver's first read: " + Opened(opened) + "; read not muted " + ms + " ms later, and still a second after: " + stays
                     + "\nlog: " + (unmute ?? "no unmute of pid " + probe.Id + " on a session event");
                 if (unmute != null || opened == true)
