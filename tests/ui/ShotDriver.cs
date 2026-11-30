@@ -404,8 +404,9 @@ namespace DiscordStreamMute.Tests
                     hwnd = Win.TopWindowOf(process.Id);
                 }
                 if (hwnd == IntPtr.Zero) throw new TimeoutException("The " + fixture + " window never showed.");
-                Thread.Sleep(500);
-                return new Child(process, applied, hwnd);
+                Child child = new Child(process, applied, hwnd);
+                child.WaitStable();
+                return child;
             }
             catch
             {
@@ -447,8 +448,44 @@ namespace DiscordStreamMute.Tests
             return new Rectangle(frame.Left - window.Left, frame.Top - window.Top, frame.Right - frame.Left, frame.Bottom - frame.Top);
         }
 
+        // A window just shown can be captured before its children's first
+        // paint reaches the screen. Two equal captures 100 ms apart are settled.
+        public void WaitStable()
+        {
+            byte[] before = Pixels();
+            for (int i = 0; i < 30; i++)
+            {
+                Thread.Sleep(100);
+                byte[] now = Pixels();
+                if (now.Length == before.Length && Same(now, before)) return;
+                before = now;
+            }
+        }
+
+        private byte[] Pixels()
+        {
+            using (Bitmap shot = Capture())
+            {
+                BitmapData data = shot.LockBits(new Rectangle(Point.Empty, shot.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                byte[] bytes = new byte[data.Stride * data.Height];
+                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                shot.UnlockBits(data);
+                return bytes;
+            }
+        }
+
+        private static bool Same(byte[] a, byte[] b)
+        {
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+
         public void Save(string path)
         {
+            WaitStable();
             using (Bitmap shot = Capture()) shot.Save(path, ImageFormat.Png);
             Console.WriteLine("Saved " + path);
         }

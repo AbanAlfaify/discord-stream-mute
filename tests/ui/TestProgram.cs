@@ -62,12 +62,7 @@ namespace DiscordStreamMute.Tests
                 if (ready != null)
                 {
                     EventWaitHandle signal = EventWaitHandle.OpenExisting(ready);
-                    // Paints every child before saying so: a capture right after must not catch one unpainted.
-                    window.Applied += delegate
-                    {
-                        RedrawWindow(window.Handle, IntPtr.Zero, IntPtr.Zero, 0x0100 | 0x0080);   // RDW_UPDATENOW | RDW_ALLCHILDREN
-                        signal.Set();
-                    };
+                    window.Applied += delegate { signal.Set(); };
                 }
                 if (tabOrder != null)
                 {
@@ -78,9 +73,6 @@ namespace DiscordStreamMute.Tests
             }
             return 0;
         }
-
-        [System.Runtime.InteropServices.DllImport("user32.dll")]
-        private static extern bool RedrawWindow(IntPtr hwnd, IntPtr rect, IntPtr region, uint flags);
 
         // The controls Tab visits, in order, as Form.SelectNextControl walks
         // them: every descendant in GetNextControl order that can be selected
