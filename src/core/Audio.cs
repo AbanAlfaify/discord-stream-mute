@@ -31,6 +31,9 @@ namespace DiscordStreamMute
 
     internal sealed class SessionInfo
     {
+        // Windows' name for this one session, which also names its device
+        // and process. Set for a session of the apps on a device a scan acts on.
+        public string Id;
         public string DeviceId;
         public string Device;
         public bool TargetDevice;
@@ -109,18 +112,19 @@ namespace DiscordStreamMute
         // every session it looked at.
         public static List<SessionInfo> UnmuteOn(ICollection<string> deviceIds, IEnumerable<string> appPatterns)
         {
-            return Scan(appPatterns, delegate(string id, string name) { return deviceIds.Contains(id) ? ActionUnmute : ActionNone; });
+            return Scan(appPatterns, delegate(string id, string name) { return deviceIds.Contains(id) ? ActionUnmute : ActionNone; }, null);
         }
 
-        // Does on each device what actionOn says, to the matching apps.
+        // Does on each device what actionOn says, to the matching apps, but
+        // an unmute leaves a muted session alone when leaveMuted says so.
         // Returns every session on the devices it acted on.
-        public static List<SessionInfo> Scan(IEnumerable<string> appPatterns, DeviceAction actionOn)
+        public static List<SessionInfo> Scan(IEnumerable<string> appPatterns, DeviceAction actionOn, Predicate<SessionInfo> leaveMuted)
         {
             List<SessionInfo> results = new List<SessionInfo>();
             ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
             {
                 int action = actionOn(id, name);
-                if (action != ActionNone) ScanDevice(device, id, name, true, appPatterns, action, results);
+                if (action != ActionNone) ScanDevice(device, id, name, true, appPatterns, action, leaveMuted, results);
             });
             return results;
         }
@@ -134,7 +138,7 @@ namespace DiscordStreamMute
             {
                 bool target = MatchesAny(settings.Devices, name);
                 if (action != ActionReport && !target) return;
-                ScanDevice(device, id, name, target, settings.Apps, action, results);
+                ScanDevice(device, id, name, target, settings.Apps, action, null, results);
             });
             return results;
         }
@@ -262,7 +266,7 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void ScanDevice(IMMDevice device, string id, string name, bool target, IEnumerable<string> appPatterns, int action, List<SessionInfo> results)
+        private static void ScanDevice(IMMDevice device, string id, string name, bool target, IEnumerable<string> appPatterns, int action, Predicate<SessionInfo> leaveMuted, List<SessionInfo> results)
         {
             Guid iid = typeof(IAudioSessionManager2).GUID;
             object activated;
@@ -306,6 +310,8 @@ namespace DiscordStreamMute
 
                         if (target && info.TargetApp)
                         {
+                            string session;
+                            info.Id = control.GetSessionInstanceIdentifier(out session) == 0 && session != null ? session : id + "|" + pid;
                             Guid context = Guid.Empty;
                             if (action == ActionMute && !muted)
                             {
@@ -314,7 +320,7 @@ namespace DiscordStreamMute
                                 // counts a pass that leaves one as failed.
                                 info.Changed = volume.SetMute(true, ref context) == 0 && volume.GetMute(out muted) == 0 && muted;
                             }
-                            else if (action == ActionUnmute && muted)
+                            else if (action == ActionUnmute && muted && (leaveMuted == null || !leaveMuted(info)))
                             {
                                 // Read back here too: a pause must not say
                                 // "nothing is muted" on Windows' word alone.
@@ -540,7 +546,7 @@ namespace DiscordStreamMute
         [PreserveSig] int UnusedRegisterAudioSessionNotification();
         [PreserveSig] int UnusedUnregisterAudioSessionNotification();
         [PreserveSig] int UnusedGetSessionIdentifier();
-        [PreserveSig] int UnusedGetSessionInstanceIdentifier();
+        [PreserveSig] int GetSessionInstanceIdentifier([MarshalAs(UnmanagedType.LPWStr)] out string id);
         [PreserveSig] int GetProcessId(out uint pid);
         [PreserveSig] int IsSystemSoundsSession();
     }

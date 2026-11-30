@@ -600,6 +600,33 @@ function Scenario-Edges([string]$device) {
     $watcher.WaitForExit(4000) | Out-Null
     $first.Kill(); $second.Kill()
 
+    Write-Host "`n== Edges: two copies' watchers on one device =="
+    # A second copy, such as a build tried from the repo, runs a watcher of its own. Once that copy unpicks the
+    # device it kept muted, or pauses, it unmutes there, while the first copy keeps muting there. If it unmuted
+    # on every pass, the two would take turns for as long as both run, and Discord would be heard most of the time.
+    foreach ($act in 'unpick', 'pause') {
+        $fight = 'DsmFight' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
+        $probe = Start-Probe $fight
+        $x = New-Copy "fight-$act-x" @("device = $device", "app = $fight")
+        $y = New-Copy "fight-$act-y" @("device = $device", "app = $fight")
+        Wait-Until { (Probe-State $x $fight) } 3000 | Out-Null
+        $xWatcher = Start-Watcher $x
+        $yWatcher = Start-Watcher $y 'DsmCoreTests.exe' 'watch'
+        $ready = Wait-Until { (Log-Count $y 'Pass \[startup\]') -gt 0 -and (Log-Count $x 'Watcher started') -gt 0 -and (Probe-State $x $fight) -eq 'muted' } 5000
+        Start-Sleep -Milliseconds 500
+        $xFrom = (Log-Lines $x).Count; $yFrom = (Log-Lines $y).Count
+        $said = if ($act -eq 'unpick') { Run (Join-Path $y 'DiscordStreamMute.exe') @('--remove-device', $device) } else { Run (Join-Path $y 'DiscordStreamMute.exe') @('--pause') }
+        $states = Tests $y @('mute-states', $fight, '20000')
+        $xMuted = @(Log-Lines $x | Select-Object -Skip $xFrom | Where-Object { $_ -match "Muted $fight" }).Count
+        $yUnmuted = @(Log-Lines $y | Select-Object -Skip $yFrom | Where-Object { $_ -match "Unmuted $fight" }).Count
+        $settled = $states -match '^(\d+) turns to not muted, (\d+) of (\d+) readings not muted, the last at (-?\d+) ms: [Mn-]*M$' -and [int]$Matches[1] -le 2 -and [int]$Matches[4] -lt 12000
+        Check "after the second copy's $act, the two watchers do not take turns on the device: the first copy's mute holds" ($ready -ge 0 -and $settled) ("ready after $ready ms; the second copy said: $(First-Line $said)`n        over 20 s after it: $states`n        first copy's Muted lines: $xMuted, second copy's Unmuted lines: $yUnmuted")
+        Run (Join-Path $x 'DiscordStreamMute.exe') @('--stop') | Out-Null
+        Tests $y @('send', 'quit') | Out-Null
+        $xWatcher.WaitForExit(4000) | Out-Null; $yWatcher.WaitForExit(4000) | Out-Null
+        $probe.Kill()
+    }
+
     Write-Host "`n== Edges: removing an app entry =="
     $apps = New-Copy 'edge-apps' @("device = $device", "app = $name", "app = $($name.Substring(0, 9))*")
     $probe = Start-Probe $name

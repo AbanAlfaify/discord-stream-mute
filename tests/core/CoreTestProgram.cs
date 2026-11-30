@@ -28,6 +28,9 @@
 //                              "denied" once it is in place.
 //   stale-pass <ms>            A pass that began on the old settings: takes the copy's PassLock,
 //                              reads settings.txt, waits, then mutes on what it read and lets go.
+//   mute-states <app> <ms>     Reads the app's mute state on every device every 150 ms for that
+//                              long, and prints how often it turned not muted, when it last read
+//                              not muted, and every reading: M muted, n not muted, - no session.
 //   exists <Watcher|Pass|Settings>   Whether the copy's named mutex of that kind exists now.
 //   cli <arguments>            The command line as the product exe runs it, on the copy. Windows audio
 //                              fails while a file named fail-audio exists.
@@ -42,6 +45,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
@@ -138,6 +142,8 @@ namespace DiscordStreamMute
                     }
                     finally { copy.PassLock.Exit(); }
                     return 0;
+                case "mute-states":
+                    return MuteStates(args[1], int.Parse(args[2]));
                 case "exists":
                     Mutex existing;
                     try
@@ -308,6 +314,39 @@ namespace DiscordStreamMute
             // The low word of lParam says what happened: 0x7B = WM_CONTEXTMENU, 0x400 = NIN_SELECT.
             int what = args[1] == "menu" ? 0x7B : 0x400;
             Win32.PostMessage(window, Tray.CallbackMessage, new IntPtr((y << 16) | (x & 0xFFFF)), new IntPtr((1 << 16) | what));
+            return 0;
+        }
+
+        private static int MuteStates(string app, int ms)
+        {
+            Settings any = new Settings();
+            any.Devices.Add("*");
+            any.Apps.Add(app);
+            StringBuilder readings = new StringBuilder();
+            int count = 0, notMuted = 0, turns = 0, lastNotMuted = -1;
+            char previous = ' ';
+            Stopwatch clock = Stopwatch.StartNew();
+            for (long at = 0; at < ms; at = clock.ElapsedMilliseconds)
+            {
+                bool? muted = null;
+                foreach (SessionInfo s in Audio.Scan(any, Audio.ActionReport))
+                {
+                    if (s.TargetApp) muted = (muted ?? true) && s.Muted;
+                }
+                char state = muted == null ? '-' : muted.Value ? 'M' : 'n';
+                if (state == 'n')
+                {
+                    notMuted++;
+                    lastNotMuted = (int)at;
+                    if (previous != 'n') turns++;
+                }
+                previous = state;
+                readings.Append(state);
+                count++;
+                int wait = (int)(at + 150 - clock.ElapsedMilliseconds);
+                if (wait > 0) Thread.Sleep(wait);
+            }
+            Console.WriteLine(turns + " turns to not muted, " + notMuted + " of " + count + " readings not muted, the last at " + lastNotMuted + " ms: " + readings);
             return 0;
         }
 
