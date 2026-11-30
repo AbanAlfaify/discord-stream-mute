@@ -115,6 +115,70 @@ namespace DiscordStreamMute.Tests
             Equal("Not connected", Row(v, "Headphones (Arctis Nova Pro Wireless)").StateText, "and that row reads Not connected");
         }
 
+        // As WildcardPluggedInLater, with the headset picked twice: by its own name and by a wildcard, or by two
+        // wildcards. Plugged in, it is one ticked row, and no ticked Not connected row is left beside it. Unplugged
+        // again, it is still one row.
+        private static void WildcardsPluggedInLater()
+        {
+            string[][] cases = { new[] { FixtureWorld.Arctis, "Headphones (*Arctis*)" }, new[] { "Headphones (*Arctis*)", "*Arctis*" } };
+            foreach (string[] saved in cases)
+            {
+                string what = string.Join(" and ", saved);
+                FixtureWorld world = FixtureWorld.Create("on");
+                world.Model.SavedDevices.Remove(FixtureWorld.Arctis);
+                world.Model.SavedDevices.AddRange(saved);
+                DeviceSnapshot arctis = Find(world, FixtureWorld.Arctis);
+                arctis.CoveredBy.Clear();
+                arctis.CoveredBy.AddRange(saved);
+                world.Model.Devices.Remove(arctis);
+                List<DeviceSnapshot> entries = new List<DeviceSnapshot>();
+                foreach (string entry in saved) entries.Add(SavedEntry(entry, saved));
+                world.Model.Devices.AddRange(entries);
+                RowLedger ledger = new RowLedger();
+                Show(world, ledger, false);
+
+                foreach (DeviceSnapshot entry in entries) world.Model.Devices.Remove(entry);
+                world.Model.Devices.Add(arctis);
+                WindowView v = Show(world, ledger, false);
+                Equal("", string.Join(", ", TickedAway(v).ToArray()), "with " + what + " saved, no ticked Not connected row is left beside the plugged-in headset");
+                Equal("Nothing needs your attention.", v.Status.Sub, "with " + what + " saved, the status counts no device as away");
+                int rows = Keys(v).Count;
+
+                world.Model.Devices.Remove(arctis);
+                world.Model.Devices.AddRange(entries);
+                v = Show(world, ledger, false);
+                Equal(rows, Keys(v).Count, "with " + what + " saved, unplugged again it is still one row");
+                Equal("Headphones (Arctis Nova Pro Wireless) is not connected. It will be muted again when it comes back.", v.Status.Sub, "with " + what + " saved, the status names the headset once");
+            }
+        }
+
+        // A not-connected row as DevicePicker.List gives a saved entry: covered by every saved entry that covers it.
+        private static DeviceSnapshot SavedEntry(string text, string[] saved)
+        {
+            bool wildcard = text.IndexOf('*') >= 0 || text.IndexOf('?') >= 0;
+            DeviceSnapshot entry = new DeviceSnapshot();
+            entry.Key = DeviceKey.FromPattern(text);
+            entry.PickName = text;
+            DeviceSnapshot.SplitName(text, out entry.Name, out entry.Adapter);
+            entry.Picked = true;
+            entry.Audio = DiscordAudio.None;
+            foreach (string other in saved)
+            {
+                if (wildcard ? other == text : Audio.Matches(other, text)) entry.CoveredBy.Add(other);
+            }
+            return entry;
+        }
+
+        private static List<string> TickedAway(WindowView v)
+        {
+            List<string> away = new List<string>();
+            foreach (RowView row in v.AllRows)
+            {
+                if (row.Checked && row.State == RowState.NotConnected) away.Add(row.SpokenName);
+            }
+            return away;
+        }
+
         // Discord is closed when the window opens, so every row is in the
         // open fold. Then a headset where Discord plays is plugged in.
         private static void FoldStaysOpen()

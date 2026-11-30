@@ -158,6 +158,8 @@ namespace DiscordStreamMute
             {
                 DeviceSnapshot device = reported;
                 DeviceKey remembered, pattern;
+                // A saved entry of a device whose row this snapshot shows already.
+                if (!last.ContainsKey(device.Key) && aliases.TryGetValue(device.Key, out remembered) && present.Contains(remembered)) continue;
                 if (!last.ContainsKey(device.Key) && Remembered(device, out remembered))
                 {
                     device = AsRemembered(device, remembered);
@@ -184,6 +186,7 @@ namespace DiscordStreamMute
                 }
                 last[device.Key] = device;
                 present.Add(device.Key);
+                if (device.Connected) Absorb(device.Key);
             }
             // Nothing on top means the fold is all there is: open it, and keep
             // it open when a row joins the top, so no row vanishes by itself.
@@ -263,6 +266,26 @@ namespace DiscordStreamMute
                 return true;
             }
             return false;
+        }
+
+        // A connected device that every other not-connected wildcard row it
+        // matches stands for, as when settings.txt also names the device, or
+        // a second wildcard covers it: those rows go, and come back as its row.
+        private void Absorb(DeviceKey key)
+        {
+            string name = last[key].PickName ?? "";
+            foreach (DeviceKey other in new List<DeviceKey>(order))
+            {
+                if (other.Equals(key) || present.Contains(other)) continue;
+                DeviceSnapshot row = last[other];
+                string saved = row.PickName ?? "";
+                if (row.Connected || (saved.IndexOf('*') < 0 && saved.IndexOf('?') < 0) || !Audio.Matches(saved, name)) continue;
+                order.Remove(other);
+                top.Remove(other);
+                last.Remove(other);
+                pending.Remove(other);
+                aliases[other] = key;
+            }
         }
 
         private DeviceSnapshot AsRemembered(DeviceSnapshot entry, DeviceKey key)
