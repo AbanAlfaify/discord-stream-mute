@@ -282,12 +282,7 @@ namespace DiscordStreamMute
                 case PickOutcome.StillCovered:
                     if (entries.Length > 0) o.AppendLine("Unpicked: " + entries);
                     foreach (SessionInfo s in result.Unmuted) o.AppendLine("    unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device);
-                    if (result.Outcome == PickOutcome.Unpicked && !result.WatcherBusy && result.UnmuteFailure == null)
-                    {
-                        // Only an unmute that looked can say what is there.
-                        if (!result.UnmuteRan) o.AppendLine("    nothing to unmute");
-                        else if (result.Unmuted.Count == 0 && result.StillMuted.Count == 0) o.AppendLine("    no muted session there right now");
-                    }
+                    if (result.Outcome == PickOutcome.Unpicked) SayCovered(o, result);
                     foreach (SessionInfo s in result.StillMuted)
                     {
                         o.AppendLine("Warning: Windows did not unmute " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + ", so it is still muted there.");
@@ -303,7 +298,9 @@ namespace DiscordStreamMute
                         o.AppendLine("Still picked: " + name + " is covered by the pattern " + covering + " in " + SettingsFile.FileName + ", which also covers other devices.");
                         o.AppendLine("    Edit " + Instance.Self.SettingsPath + " to change the pattern.");
                     }
-                    if (result.WatcherBusy)
+                    // A device picked again is muted by the next pass, as it should be.
+                    bool unpicked = result.Covered.Exists(delegate(CoveredDevice c) { return c.State == CoveredState.Looked || c.State == CoveredState.NotLooked; });
+                    if (result.WatcherBusy && unpicked)
                     {
                         o.AppendLine("Warning: the watcher did not finish its pass in " + DevicePicker.UnpickWaitMs / 1000 + " seconds, so it may mute Discord there once more. Its next pass unmutes it again.");
                         o.AppendLine("    If it stays muted, while Discord plays there: --unmute --device \"" + name + "\"");
@@ -323,6 +320,30 @@ namespace DiscordStreamMute
                     }
                     else if (result.Outcome == PickOutcome.Picked) o.AppendLine("    Undo with --remove-device \"" + name + "\"");
                     else o.AppendLine("    Unpick it with --remove-device \"" + name + "\"");
+                }
+            }
+        }
+
+        // What the unpick did on each connected device the removed entries
+        // covered. Only an unmute that looked can say what is there, and not
+        // while the watcher was busy: its pass may still mute there.
+        private static void SayCovered(StringBuilder o, PickResult result)
+        {
+            if (result.Covered.Count == 0) o.AppendLine("    nothing to unmute");
+            List<string> said = new List<string>();
+            foreach (CoveredDevice covered in result.Covered)
+            {
+                string name = covered.Device.Name;
+                Predicate<string> same = delegate(string other) { return string.Equals(other, name, StringComparison.OrdinalIgnoreCase); };
+                Predicate<SessionInfo> there = delegate(SessionInfo s) { return same(s.Device); };
+                // Windows can list two devices under one clean name.
+                if (said.Exists(same)) continue;
+                said.Add(name);
+                if (covered.State == CoveredState.StillPicked) o.AppendLine("    " + name + " is still picked, so nothing was unmuted there");
+                else if (covered.State == CoveredState.PickedAgain) o.AppendLine("    " + name + " is picked again, so nothing was unmuted there");
+                else if (covered.State == CoveredState.Looked && !result.WatcherBusy && !result.Unmuted.Exists(there) && !result.StillMuted.Exists(there))
+                {
+                    o.AppendLine("    no muted session on " + name + " right now");
                 }
             }
         }

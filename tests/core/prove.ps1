@@ -814,32 +814,50 @@ function Scenario-Edges([string]$device) {
     Check '--remove-device whose unmute may not open the pass lock is saved, warns and says how to unmute' ($code -eq 0 -and $out -match '(?m)^Unpicked: ' -and $out -match 'Warning: could not unmute \(Access to the path .* is denied\.\), so Discord may still be muted there\.' -and $out -match ([regex]::Escape("To unmute it, while Discord plays there: --unmute --device `"$device`"")) -and $out -notmatch '(?m)^Error:' -and $saved -eq 'app = DsmAudioProbe') ("exit ${code}: " + ($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
 
     Write-Host "`n== Edges: an unpick that leaves the device picked =="
-    # Both unmute nothing, because the device stays picked, so the command must not say that no muted session is
-    # there: the app stays muted there.
+    # Nothing is unmuted on a device that stays picked, so the command must not say that no muted session is there:
+    # the app stays muted there. It says so for each device the removed entry covered. No watcher runs here.
     $probe = Start-Probe $name
+    $stillPicked = "(?m)^    $([regex]::Escape($device)) is still picked, so nothing was unmuted there\s*$"
+    $pickedAgain = "(?m)^    $([regex]::Escape($device)) is picked again, so nothing was unmuted there\s*$"
     $pattern = $device.Substring(0, $device.Length - 1) + '?'
     $overlap = New-Copy 'edge-unpick-pattern' @("device = $device", "device = $pattern", "app = $name")
     Wait-Until { (Probe-State $overlap $name) } 3000 | Out-Null
     Run (Join-Path $overlap 'DiscordStreamMute.exe') @('--once') | Out-Null
     $out = Run (Join-Path $overlap 'DiscordStreamMute.exe') @('--remove-device', $pattern)
     $state = Probe-State $overlap $name
-    Check '--remove-device of a pattern beside the exact name says nothing to unmute, and the app stays muted there' ($out -match "(?m)^Unpicked: $([regex]::Escape($pattern))\s*$" -and $out -match '(?m)^    nothing to unmute\s*$' -and $out -notmatch 'no muted session' -and $state -eq 'muted') ((($out -split "`r?`n" | Select-Object -First 3) -join ' / ') + "; probe $state")
+    Check '--remove-device of a pattern beside the exact name says the device is still picked, and the app stays muted there' ($out -match "(?m)^Unpicked: $([regex]::Escape($pattern))\s*$" -and $out -match $stillPicked -and $out -notmatch 'no muted session' -and $state -eq 'muted') ((($out -split "`r?`n" | Select-Object -First 3) -join ' / ') + "; probe $state")
 
-    $again = New-Copy 'edge-unpick-picked-again' @("device = $device", "app = $name")
-    $againFile = Join-Path $again 'settings.txt'
-    $againExe = Join-Path $again 'DiscordStreamMute.exe'
-    Run $againExe @('--once') | Out-Null
-    $held = Join-Path $again 'hold.txt'
-    $holder = Start-Process -FilePath (Join-Path $again 'DsmCoreTests.exe') -ArgumentList 'hold-pass 3000' -RedirectStandardOutput $held -WindowStyle Hidden -PassThru
-    Wait-Output $held 'holding' 5000 | Out-Null
-    $unpick = Start-Process -FilePath $againExe -ArgumentList "--remove-device `"$device`"" -RedirectStandardOutput (Join-Path $again 'unpick.txt') -WindowStyle Hidden -PassThru
-    $saved = Wait-Until { try { [IO.File]::ReadAllText($againFile) -notmatch '(?m)^device = ' } catch { $false } } 3000 10
-    $picked = First-Line (Run $againExe @('--add-device', $device))
-    $unpick.WaitForExit(20000) | Out-Null
-    $out = ([IO.File]::ReadAllText((Join-Path $again 'unpick.txt'))).Trim()
-    $state = Probe-State $again $name
-    Check '--remove-device whose device is picked again before its unmute says nothing to unmute, and the app stays muted there' ($saved -ge 0 -and $picked -match '^Picked' -and $out -match '(?m)^    nothing to unmute\s*$' -and $out -notmatch 'no muted session' -and $state -eq 'muted') ("saved after $saved ms, then: $picked; the unpick said: " + (($out -split "`r?`n" | Select-Object -First 2) -join ' / ') + "; probe $state")
-    if (-not $holder.HasExited) { $holder.Kill() }
+    # A wildcard beside the exact name that also covers the other connected devices: those lose their pick.
+    $wide = New-Copy 'edge-unpick-wildcard' @("device = $device", 'device = *', "app = $name")
+    Run (Join-Path $wide 'DiscordStreamMute.exe') @('--once') | Out-Null
+    $out = Run (Join-Path $wide 'DiscordStreamMute.exe') @('--remove-device', '*')
+    $state = Probe-State $wide $name
+    Check '--remove-device of a wildcard that also covers other devices says which device is still picked, and the app stays muted there' ($out -match '(?m)^Unpicked: \*\s*$' -and $out -match $stillPicked -and $out -match '(?m)^    no muted session on .+ right now\s*$' -and $out -notmatch "no muted session (there|on $([regex]::Escape($device)))" -and $state -eq 'muted') ((($out -split "`r?`n" | Select-Object -First 4) -join ' / ') + "; probe $state")
+
+    $unpicks = @(
+        @{ Name = 'edge-unpick-picked-again'; Saved = $device; Entry = $device; Hold = 3000
+            Says = '--remove-device whose device is picked again before its unmute says so, and the app stays muted there' },
+        @{ Name = 'edge-unpick-wildcard-again'; Saved = '*'; Entry = '*'; Hold = 3000
+            Says = '--remove-device of a wildcard whose one device is picked again before its unmute says so for that device, and the app stays muted there' },
+        @{ Name = 'edge-unpick-busy-again'; Saved = $device; Entry = $device; Hold = 17000
+            Says = '--remove-device that waits out a busy watcher while its device is picked again says so, not that the next pass unmutes it' })
+    foreach ($case in $unpicks) {
+        $copy = New-Copy $case.Name @("device = $($case.Saved)", "app = $name")
+        $copyFile = Join-Path $copy 'settings.txt'
+        $copyExe = Join-Path $copy 'DiscordStreamMute.exe'
+        Run $copyExe @('--once') | Out-Null
+        $held = Join-Path $copy 'hold.txt'
+        $holder = Start-Process -FilePath (Join-Path $copy 'DsmCoreTests.exe') -ArgumentList "hold-pass $($case.Hold)" -RedirectStandardOutput $held -WindowStyle Hidden -PassThru
+        Wait-Output $held 'holding' 5000 | Out-Null
+        $unpick = Start-Process -FilePath $copyExe -ArgumentList "--remove-device `"$($case.Entry)`"" -RedirectStandardOutput (Join-Path $copy 'unpick.txt') -WindowStyle Hidden -PassThru
+        $saved = Wait-Until { try { [IO.File]::ReadAllText($copyFile) -notmatch '(?m)^device = ' } catch { $false } } 3000 10
+        $picked = First-Line (Run $copyExe @('--add-device', $device))
+        $unpick.WaitForExit(30000) | Out-Null
+        $out = ([IO.File]::ReadAllText((Join-Path $copy 'unpick.txt'))).Trim()
+        $state = Probe-State $copy $name
+        Check $case.Says ($saved -ge 0 -and $picked -match '^Picked' -and $out -match $pickedAgain -and $out -notmatch "no muted session (there|on $([regex]::Escape($device)))" -and $out -notmatch 'Its next pass unmutes it again' -and $state -eq 'muted') ("saved after $saved ms, then: $picked; the unpick said: " + (($out -split "`r?`n" | Select-Object -First 3) -join ' / ') + "; probe $state")
+        if (-not $holder.HasExited) { $holder.Kill() }
+    }
     $probe.Kill()
 
     Write-Host "`n== Edges: settings.txt deleted =="

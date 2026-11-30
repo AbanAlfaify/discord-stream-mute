@@ -45,11 +45,9 @@ namespace DiscordStreamMute
         // unmute, so they are still muted.
         public List<SessionInfo> StillMuted = new List<SessionInfo>();
 
-        // After an unpick: the unmute ran over every connected device that
-        // lost its pick. False when no device did, because the devices the
-        // entry covered are not connected or another entry, saved before or
-        // since, still picks them.
-        public bool UnmuteRan;
+        // After an unpick: each connected device that a removed entry
+        // covered, and what the unmute after the save did there.
+        public List<CoveredDevice> Covered = new List<CoveredDevice>();
 
         // settings.txt did not exist, and the call started it.
         public bool StartedFile;
@@ -66,6 +64,28 @@ namespace DiscordStreamMute
         // Audio.DidNotAnswer). Null when it ran. The change itself is saved,
         // and what was muted may still be.
         public Exception UnmuteFailure;
+    }
+
+    internal enum CoveredState
+    {
+        // Another saved entry still picks it, so nothing was unmuted there.
+        StillPicked,
+
+        // It was picked again before the unmute, so nothing was unmuted there.
+        PickedAgain,
+
+        // The unmute looked there. PickResult.Unmuted and StillMuted hold
+        // what it found.
+        Looked,
+
+        // It lost its pick, and the unmute did not run (see UnmuteFailure).
+        NotLooked
+    }
+
+    internal sealed class CoveredDevice
+    {
+        public DeviceInfo Device;
+        public CoveredState State;
     }
 
     // Everything a device picker UI calls. All of it does COM and file work,
@@ -163,7 +183,6 @@ namespace DiscordStreamMute
         private static PickResult Unpick(Instance instance, string text, Settings whenMissing)
         {
             PickResult result = new PickResult();
-            List<DeviceInfo> lostPick = new List<DeviceInfo>();
             Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
             {
                 List<DeviceInfo> before = List(settings);
@@ -192,9 +211,14 @@ namespace DiscordStreamMute
 
                 foreach (DeviceInfo device in before)
                 {
-                    if (device.Connected && device.Picked && !Audio.MatchesAny(settings.Devices, device.Name)) lostPick.Add(device);
+                    if (!device.Connected || !device.CoveredBy.Exists(delegate(string entry) { return result.Entries.Contains(entry); })) continue;
+                    CoveredDevice covered = new CoveredDevice();
+                    covered.Device = device;
+                    covered.State = Audio.MatchesAny(settings.Devices, device.Name) ? CoveredState.StillPicked : CoveredState.NotLooked;
+                    result.Covered.Add(covered);
                 }
             }, whenMissing, out result.StartedFile);
+            List<CoveredDevice> lostPick = result.Covered.FindAll(delegate(CoveredDevice covered) { return covered.State == CoveredState.NotLooked; });
             if (lostPick.Count == 0) return result;
 
             bool locked = false;
@@ -211,9 +235,10 @@ namespace DiscordStreamMute
                 string problem;
                 if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
                 List<string> ids = new List<string>();
-                foreach (DeviceInfo device in lostPick)
+                foreach (CoveredDevice covered in lostPick)
                 {
-                    if (!Audio.MatchesAny(now.Devices, device.Name)) ids.Add(device.Id);
+                    if (Audio.MatchesAny(now.Devices, covered.Device.Name)) covered.State = CoveredState.PickedAgain;
+                    else ids.Add(covered.Device.Id);
                 }
                 if (ids.Count == 0) return result;
                 // The apps of both: an app removed since the save may have
@@ -223,7 +248,10 @@ namespace DiscordStreamMute
                     if (s.Changed) result.Unmuted.Add(s);
                     else if (s.TargetApp && s.Muted) result.StillMuted.Add(s);
                 }
-                result.UnmuteRan = true;
+                foreach (CoveredDevice covered in lostPick)
+                {
+                    if (covered.State == CoveredState.NotLooked) covered.State = CoveredState.Looked;
+                }
             }
             catch (Exception ex) { result.UnmuteFailure = ex; }
             finally
