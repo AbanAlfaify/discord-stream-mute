@@ -231,11 +231,12 @@ function Test-Unit([string]$testsExe) {
 # Whether a scratch key of a run of Test-SweepRace may still be in use. Its name carries the run's process
 # id and start time, so a key whose process is gone, or whose id now belongs to a later process, is not. Keys
 # of older code carry no start time, and the oldest no process id: such a key is in use while it was written
-# in the last 10 minutes, which is far longer than a run.
+# in the last 10 minutes, which is far longer than a run. A run is this user's own PowerShell, so a process
+# whose start time this user cannot read, such as a service, is not one.
 function Sweep-KeyInUse([string]$name) {
     if ($name -match '^sweep\.(\d+)\.(\d+)\.') {
         $owner = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
-        return $owner -and $owner.StartTime.ToFileTimeUtc() -eq [long]$Matches[2]
+        return $owner -and $owner.StartTime -and $owner.StartTime.ToFileTimeUtc() -eq [long]$Matches[2]
     }
     if (-not ('DsmVerify.Registry' -as [type])) {
         Add-Type -Namespace DsmVerify -Name Registry -MemberDefinition '[DllImport("advapi32.dll", CharSet = CharSet.Unicode)] public static extern int RegQueryInfoKey(IntPtr key, IntPtr className, IntPtr classLength, IntPtr reserved, IntPtr subKeys, IntPtr maxSubKeyLength, IntPtr maxClassLength, IntPtr values, IntPtr maxValueNameLength, IntPtr maxValueLength, IntPtr securityDescriptor, out long lastWriteTime);'
@@ -284,6 +285,15 @@ function Test-SweepRace {
         $codes = ($runs | ForEach-Object { $_.ExitCode }) -join ' and '
         $left = $created.SubKeyCount
         if ($codes -ne '0 and 0' -or $left -ne 0) { Fail "two sweeps at once exited $codes and left $left of $count stale entries" }
+    $protected = Get-Process | Where-Object { -not $_.StartTime } | Select-Object -First 1
+    if ($protected) {
+        $name = "sweep.$($protected.Id).1.00000000"
+        try {
+            if (Sweep-KeyInUse $name) { Fail "a sweep key of $($protected.ProcessName), whose start time cannot be read, counts as in use" }
+            else { Write-Host "A sweep key of $($protected.ProcessName) (pid $($protected.Id)), whose start time cannot be read, is not in use." }
+        }
+        catch { Fail "Sweep-KeyInUse threw for $name ($($protected.ProcessName)): $($_.Exception.Message)" }
+    }
         else { Write-Host "Two sweeps at once both finished and left none of $count stale entries." }
     }
     finally {
