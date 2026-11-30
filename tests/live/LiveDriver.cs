@@ -357,8 +357,7 @@ namespace DiscordStreamMute.Tests
             ui = Until(delegate { return Status().StartsWith("On. "); }, 3 * Second);
             Check("once the pattern is gone from settings.txt, so is the notice", ui >= 0, "after " + ui + " ms: " + Status());
 
-            Process holder = Start(testsExe, "hold-pass 18000");
-            Thread.Sleep(700);
+            Process holder = HoldPass(testsExe, 18000);
             Row().DoDefault();
             ui = Until(delegate { return Says(" is unpicked. Discord Stream Mute was busy"); }, 20 * Second);
             Check("an unpick that finds the watcher busy for 15 s still unmutes, and says the watcher may mute once more",
@@ -598,16 +597,26 @@ namespace DiscordStreamMute.Tests
             return last;
         }
 
-        private Process Start(string file, string arguments)
+        private Process Start(string file, string arguments, bool readOutput = false)
         {
             ProcessStartInfo info = new ProcessStartInfo(file, arguments);
             info.WorkingDirectory = folder;
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
+            info.RedirectStandardOutput = readOutput;
             Process process = Process.Start(info);
             started.Add(process);
             guard.Add(process.Id);
             return process;
+        }
+
+        // A stuck watcher: hold-pass, holding the copy's pass lock before this returns.
+        private Process HoldPass(string testsExe, int ms)
+        {
+            Process holder = Start(testsExe, "hold-pass " + ms, true);
+            string said = holder.StandardOutput.ReadLine();
+            if (said != "holding") throw new InvalidOperationException("hold-pass did not take the pass lock: " + (said ?? "it printed nothing"));
+            return holder;
         }
 
         private static void End(Process process)

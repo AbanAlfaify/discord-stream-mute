@@ -66,6 +66,14 @@ function Wait-Output([string]$file, [string]$pattern, [int]$timeoutMs = 5000) {
     return Wait-Until { try { $stream = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $stream).ReadToEnd() -match $pattern } finally { $stream.Close() } } catch { $false } } $timeoutMs 10
 }
 
+# A stuck watcher: hold-pass, holding the copy's pass lock before this returns.
+function Start-HoldPass([string]$dir, [int]$ms) {
+    $said = Join-Path $dir ('hold-pass-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.txt')
+    $holder = Start-Process -FilePath (Join-Path $dir 'DsmCoreTests.exe') -ArgumentList "hold-pass $ms" -RedirectStandardOutput $said -WindowStyle Hidden -PassThru
+    if ((Wait-Output $said '^holding' 5000) -lt 0) { throw "hold-pass did not take the pass lock in $dir" }
+    return $holder
+}
+
 # A pass that began on the old settings, started and holding the pass lock before this returns.
 function Start-StalePass([string]$dir, [int]$ms) {
     $said = Join-Path $dir ('stale-pass-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.txt')
@@ -570,8 +578,7 @@ function Scenario-Locks([string[]]$connected) {
     Write-Host "`n== Locks: a stuck watcher delays one unmute and no other command =="
     $dir = New-Copy 'locks' (@($connected | ForEach-Object { "device = $_" }) + 'device = Made Up Headset' + 'app = DsmAudioProbe')
     $exe = Join-Path $dir 'DiscordStreamMute.exe'
-    $holder = Start-Process -FilePath (Join-Path $dir 'DsmCoreTests.exe') -ArgumentList 'hold-pass 40000' -WindowStyle Hidden -PassThru
-    Start-Sleep -Milliseconds 700
+    $holder = Start-HoldPass $dir 40000
 
     $commands = @($connected | ForEach-Object { "--remove-device `"$_`"" }) + '--add-device "Another Made Up Headset"' + '--remove-device "Made Up Headset"'
     $jobs = @()
@@ -797,8 +804,7 @@ function Scenario-Edges([string]$device) {
     }
 
     $idle = New-Copy 'edge-apps-idle' @('device = Made Up Headset', "app = $name", 'app = NoSuchApp')
-    $holder = Start-Process -FilePath (Join-Path $idle 'DsmCoreTests.exe') -ArgumentList 'hold-pass 20000' -WindowStyle Hidden -PassThru
-    Start-Sleep -Milliseconds 700
+    $holder = Start-HoldPass $idle 20000
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $out = Tests $idle @('app', 'remove', 'NoSuchApp')
     Check 'removing an app with nothing to unmute does not wait for a busy watcher' ($out -eq 'Unpicked' -and $clock.ElapsedMilliseconds -lt 3000) "$out after $($clock.ElapsedMilliseconds) ms, with the pass lock held"
@@ -848,9 +854,7 @@ function Scenario-Edges([string]$device) {
         $copyFile = Join-Path $copy 'settings.txt'
         $copyExe = Join-Path $copy 'DiscordStreamMute.exe'
         Run $copyExe @('--once') | Out-Null
-        $held = Join-Path $copy 'hold.txt'
-        $holder = Start-Process -FilePath (Join-Path $copy 'DsmCoreTests.exe') -ArgumentList "hold-pass $($case.Hold)" -RedirectStandardOutput $held -WindowStyle Hidden -PassThru
-        Wait-Output $held 'holding' 5000 | Out-Null
+        $holder = Start-HoldPass $copy $case.Hold
         $unpick = Start-Process -FilePath $copyExe -ArgumentList "--remove-device `"$($case.Entry)`"" -RedirectStandardOutput (Join-Path $copy 'unpick.txt') -WindowStyle Hidden -PassThru
         $saved = Wait-Until { try { [IO.File]::ReadAllText($copyFile) -notmatch '(?m)^device = ' } catch { $false } } 3000 10
         $picked = First-Line (Run $copyExe @('--add-device', $device))
