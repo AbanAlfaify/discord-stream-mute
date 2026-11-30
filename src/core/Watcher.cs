@@ -59,7 +59,7 @@ namespace DiscordStreamMute
         private static int failedPasses;
         private static int firstFailureTick;
         private static string lastError;
-        private static string lastLetGoError;
+        private static List<string> letGoErrors = new List<string>();
 
         // The ids of the devices this watcher has kept the apps muted on,
         // having muted them or found them muted while it muted there. Windows
@@ -261,9 +261,9 @@ namespace DiscordStreamMute
         // One pass, as a watcher in passMode runs it. Null when every session
         // of the apps on a picked device ended as it asked, or was left alone
         // (see leftUnmuted), or else what did not, as when Core Audio threw or
-        // Windows did not apply a mute. A
-        // device the watcher let go does not fail the pass: what Windows did
-        // not unmute there is logged once.
+        // Windows did not apply a mute. A device the watcher let go does not
+        // fail the pass: each session Windows did not unmute there is logged
+        // once for as long as the passes in a row find it so.
         private static string Pass(string passReason, WatcherMode passMode, int lockWaitMs)
         {
             bool locked = instance.PassLock.Enter(lockWaitMs);
@@ -284,7 +284,8 @@ namespace DiscordStreamMute
                 List<string> left = leftUnmuted;
                 Predicate<SessionInfo> leave = delegate(SessionInfo s) { return left.Contains(UnmuteKey(s)); };
                 List<string> stillLeft = new List<string>();
-                string notDone = null, letGoNotDone = null;
+                string notDone = null;
+                List<string> letGoNotDone = new List<string>();
                 foreach (SessionInfo s in Audio.Scan(live.Current.Apps, actionOn, leave))
                 {
                     if (!s.TargetApp) continue;
@@ -296,14 +297,17 @@ namespace DiscordStreamMute
                     {
                         string what = "Windows did not " + (mute ? "mute " : "unmute ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
                         if (Audio.MatchesAny(live.Current.Devices, s.Device)) notDone = what;
-                        else letGoNotDone = what;
+                        else letGoNotDone.Add(what);
                     }
                     if (mute && s.Muted && !keptMuted.Contains(s.DeviceId)) keptMuted.Add(s.DeviceId);
                     if (key != null && (alone || !s.Muted)) stillLeft.Add(key);
                 }
                 leftUnmuted = stillLeft;
-                if (letGoNotDone != null && letGoNotDone != lastLetGoError) Log.Write(letGoNotDone + ", which is no longer picked.");
-                lastLetGoError = letGoNotDone;
+                foreach (string what in letGoNotDone)
+                {
+                    if (!letGoErrors.Contains(what)) Log.Write(what + ", which is no longer picked.");
+                }
+                letGoErrors = letGoNotDone;
                 return notDone;
             }
             catch (Exception ex) { return ex.Message; }
