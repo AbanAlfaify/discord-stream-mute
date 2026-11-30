@@ -41,6 +41,16 @@ namespace DiscordStreamMute
         // Sessions that were muted on what was just unpicked and are unmuted now.
         public List<SessionInfo> Unmuted = new List<SessionInfo>();
 
+        // After an unpick: sessions of the apps there that Windows did not
+        // unmute, so they are still muted.
+        public List<SessionInfo> StillMuted = new List<SessionInfo>();
+
+        // After an unpick: the unmute ran over every connected device that
+        // lost its pick. False when no device did, because the devices the
+        // entry covered are not connected or another entry, saved before or
+        // since, still picks them.
+        public bool UnmuteRan;
+
         // settings.txt did not exist, and the call started it.
         public bool StartedFile;
 
@@ -211,7 +221,9 @@ namespace DiscordStreamMute
                 foreach (SessionInfo s in Audio.UnmuteOn(ids, Union(saved.Apps, now.Apps)))
                 {
                     if (s.Changed) result.Unmuted.Add(s);
+                    else if (s.TargetApp && s.Muted) result.StillMuted.Add(s);
                 }
+                result.UnmuteRan = true;
             }
             catch (Exception ex) { result.UnmuteFailure = ex; }
             finally
