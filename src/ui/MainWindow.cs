@@ -3,18 +3,28 @@ using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
 
+// Without it .NET runs the exe as a 4.0 app with legacy accessibility, and
+// RaiseAutomationNotification returns false, so Narrator never hears a new
+// status (measured). It sets AppContext defaults for the whole process.
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
 namespace DiscordStreamMute
 {
-    // What the test exe may force. The shipped exe passes neither and follows Windows.
+    // What the test exe may force. The shipped exe passes none of it and follows Windows.
     internal sealed class WindowOptions
     {
         public readonly Theme Theme;
         public readonly int Dpi;
 
-        public WindowOptions(Theme theme, int dpi)
+        // Off every screen, never activated, no taskbar button: test windows
+        // must stay out of the way of whoever is using the PC.
+        public readonly bool Background;
+
+        public WindowOptions(Theme theme, int dpi, bool background)
         {
             Theme = theme;
             Dpi = dpi;
+            Background = background;
         }
     }
 
@@ -50,7 +60,7 @@ namespace DiscordStreamMute
         // Raised after each snapshot is on screen. The test exe waits on it.
         internal event Action Applied;
 
-        public MainWindow(IWorld world) : this(world, new WindowOptions(null, 0))
+        public MainWindow(IWorld world) : this(world, new WindowOptions(null, 0, false))
         {
         }
 
@@ -63,6 +73,12 @@ namespace DiscordStreamMute
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
+            if (options.Background)
+            {
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(SystemInformation.VirtualScreen.Right + 100, SystemInformation.VirtualScreen.Top);
+                ShowInTaskbar = false;
+            }
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
             catch (ArgumentException) { }
 
@@ -104,6 +120,21 @@ namespace DiscordStreamMute
             revealAnyway.Interval = 1000;
             revealAnyway.Tick += delegate { Reveal(); };
             pump = new WorldPump(world, this, OnSnapshot);
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return options != null && options.Background; }
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams p = base.CreateParams;
+                if (options != null && options.Background) p.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE
+                return p;
+            }
         }
 
         public static int Run(IWorld world, string windowMutexName, string showEventName)
