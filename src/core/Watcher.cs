@@ -373,7 +373,13 @@ namespace DiscordStreamMute
     {
         public static void Write(string message)
         {
-            string path = Instance.Self.LogPath;
+            Write(Instance.Self, message);
+        }
+
+        // Into another copy's log, such as that of the watcher a window shows.
+        public static void Write(Instance instance, string message)
+        {
+            string path = instance.LogPath;
             string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + message;
             try
             {

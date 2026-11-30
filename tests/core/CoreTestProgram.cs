@@ -17,6 +17,8 @@
 //                              mutex and has no control window.
 //   send <request> [times]     Query, Pause, Resume, ScanNow or Quit.
 //   recover <problem>          Recovery.TryAgain: WatcherStopped, WatcherHung, Audio, Settings.
+//                              Prints the watcher's status after it, and "not ended, " first
+//                              when a hung one could not be ended.
 //   tray menu|click [x y]      What the notification area sends for a right click or a click.
 //   key <virtual key>...       Key presses for the open tray menu.
 //   setting-change <times>     WM_SETTINGCHANGE, as Windows sends it to every top-level window.
@@ -80,7 +82,8 @@ namespace DiscordStreamMute
                     Console.WriteLine(status);
                     return 0;
                 case "recover":
-                    Console.WriteLine(Recovery.TryAgain(copy, (RecoveryProblem)Enum.Parse(typeof(RecoveryProblem), args[1], true)));
+                    bool tried = Recovery.TryAgain(copy, (RecoveryProblem)Enum.Parse(typeof(RecoveryProblem), args[1], true));
+                    Console.WriteLine((tried ? "" : "not ended, ") + WatcherLink.Send(copy, WatcherRequest.Query));
                     return 0;
                 case "tray":
                     return PostTray(copy, args);

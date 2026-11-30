@@ -55,6 +55,7 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
             Test("LiveWorld: a failed tick is not shown once settings.txt is fixed", WorldFailedPickOutlivesItsCause);
             Test("LiveWorld: a refused pause is not shown once the watcher is paused", WorldFailedPauseOutlivesItsCause);
+            Test("LiveWorld: Try again on a watcher it cannot end", WorldWatcherThatCannotBeEnded);
 
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "All " + checks + " checks passed." : failures + " of " + checks + " checks failed.");
@@ -262,6 +263,13 @@ namespace DiscordStreamMute.Tests
             WindowView v = Show("not-responding");
             Status(v, "Not working", "Discord Stream Mute is not responding.", "Discord may not be muted right now. Try again restarts it.", "Try again", null, "Open log");
             Equal(CommandKind.RestartWatcher, v.Status.Primary.Command.Kind, "a hung watcher is restarted, not started");
+
+            FixtureWorld stuck = FixtureWorld.Create("not-responding");
+            stuck.Model.CommandProblem = new CommandProblem();
+            stuck.Model.CommandProblem.Kind = CommandProblemKind.NotEnded;
+            Status(Show(stuck, new RowLedger(), false), "Not working", "Discord Stream Mute is not responding.",
+                "It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.",
+                null, null, "Open log");
         }
 
         private static void AudioFailing()

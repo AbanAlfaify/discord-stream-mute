@@ -73,6 +73,7 @@ namespace DiscordStreamMute
                         return s.SavedDevices.Exists(delegate(string saved) { return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase); });
                     });
                 case CommandProblemKind.Failed:
+                case CommandProblemKind.NotEnded:
                     // It says the command changed nothing, and why. Once what the
                     // command was about, or what it depended on, has changed,
                     // that is about a window that is gone.
@@ -240,7 +241,11 @@ namespace DiscordStreamMute
                 case CommandKind.Resume: WatcherLink.Send(instance, WatcherRequest.Resume); break;
                 case CommandKind.ScanNow: Recovery.TryAgain(instance, RecoveryProblem.Audio); break;
                 case CommandKind.StartWatcher: Recovery.TryAgain(instance, RecoveryProblem.WatcherStopped); break;
-                case CommandKind.RestartWatcher: Recovery.TryAgain(instance, RecoveryProblem.WatcherHung); break;
+                case CommandKind.RestartWatcher:
+                    if (Recovery.TryAgain(instance, RecoveryProblem.WatcherHung)) break;
+                    CommandProblem notEnded = new CommandProblem();
+                    notEnded.Kind = CommandProblemKind.NotEnded;
+                    return notEnded;
                 case CommandKind.StartWithWindows: LoginEntry.Set(instance, command.On); break;
                 case CommandKind.OpenLog: OpenLog(); break;
             }

@@ -200,6 +200,26 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        private static void WorldWatcherThatCannotBeEnded()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            using (MutexHolder holder = new MutexHolder(copy.Instance.WatcherMutex))
+            {
+                Snapshot s = copy.World.Read();
+                Equal(WatcherStatus.NotResponding, s.Watcher, "a watcher that holds its mutex and never answers is not responding");
+                copy.World.Do(Command.Of(CommandKind.RestartWatcher));
+                WindowView v = copy.Show(out s, false);
+                Equal(WatcherStatus.NotResponding, s.Watcher, "Try again could not end it");
+                Status(v, "Not working", "Discord Stream Mute is not responding.",
+                    "It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.",
+                    null, null, "Open log");
+                holder.Dispose();
+                v = copy.Show(out s, false);
+                Equal("Discord Stream Mute is not running.", v.Status.Headline, "once it is gone the window says so, and the notice with it");
+                True(s.CommandProblem == null, "no notice is left: " + Problem(s));
+            }
+        }
+
         // A watcher's control window on a thread of this process, answering as told. It shows no tray icon.
         private sealed class StandIn : IDisposable
         {
@@ -235,6 +255,39 @@ namespace DiscordStreamMute.Tests
             public void Dispose()
             {
                 stop = true;
+                thread.Join();
+            }
+        }
+
+        // Holds a named mutex on a thread of its own, as a watcher this process cannot end holds its own.
+        private sealed class MutexHolder : IDisposable
+        {
+            private readonly ManualResetEvent release = new ManualResetEvent(false);
+            private readonly Thread thread;
+            private bool released;
+
+            public MutexHolder(string name)
+            {
+                ManualResetEvent held = new ManualResetEvent(false);
+                thread = new Thread(delegate()
+                {
+                    using (Mutex mutex = new Mutex(true, name))
+                    {
+                        held.Set();
+                        release.WaitOne();
+                        mutex.ReleaseMutex();
+                    }
+                });
+                thread.IsBackground = true;
+                thread.Start();
+                held.WaitOne();
+            }
+
+            public void Dispose()
+            {
+                if (released) return;
+                released = true;
+                release.Set();
                 thread.Join();
             }
         }

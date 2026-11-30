@@ -104,7 +104,11 @@ namespace DiscordStreamMute
 
         // An unpick, or an app's removal, was saved, and the unmute after it
         // could not run. Message says why.
-        NotUnmuted
+        NotUnmuted,
+
+        // Try again found the watcher not responding and could not end it,
+        // as with one started as administrator.
+        NotEnded
     }
 
     // Why the last command did not do what was asked. The presenter writes the

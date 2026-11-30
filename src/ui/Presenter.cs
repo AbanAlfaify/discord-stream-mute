@@ -423,6 +423,7 @@ namespace DiscordStreamMute
             int n = picked.Count;
             int c = connected.Count;
             bool paused = s.Watcher == WatcherStatus.Paused;
+            bool notEnded = s.CommandProblem != null && s.CommandProblem.Kind == CommandProblemKind.NotEnded;
 
             ActionView openLog = new ActionView("Open log", Command.Of(CommandKind.OpenLog));
             ActionView pause = new ActionView("Pause muting", Command.Of(CommandKind.Pause));
@@ -432,6 +433,10 @@ namespace DiscordStreamMute
             if (s.Watcher == WatcherStatus.NotRunning)
                 return View(StatusKind.NotWorking, "Not working", "Discord Stream Mute is not running.", "Discord is not being muted right now.",
                     new ActionView("Start muting", Command.Of(CommandKind.StartWatcher)), null, openLog);
+            // When Try again could not end it, another click would not either.
+            if (s.Watcher == WatcherStatus.NotResponding && notEnded)
+                return View(StatusKind.NotWorking, "Not working", "Discord Stream Mute is not responding.",
+                    "It could not be ended. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.", null, null, openLog);
             if (s.Watcher == WatcherStatus.NotResponding)
                 return View(StatusKind.NotWorking, "Not working", "Discord Stream Mute is not responding.", "Discord may not be muted right now. Try again restarts it.",
                     new ActionView("Try again", Command.Of(CommandKind.RestartWatcher)), null, openLog);
@@ -445,7 +450,7 @@ namespace DiscordStreamMute
                 return View(StatusKind.NotWorking, "Not working", "Discord is not muted on " + notApplied.Label + ".", "Windows did not keep the mute.", scan, null, openLog);
             if (s.SettingsProblem != null)
                 return View(StatusKind.NotWorking, "Not working", "The settings file cannot be used.", s.SettingsProblem, null, null, openLog);
-            if (s.CommandProblem != null)
+            if (s.CommandProblem != null && !notEnded)
                 return CommandProblemView(s.CommandProblem, rows, paused ? resume : null, paused ? null : pause, openLog);
             if (paused)
                 return View(StatusKind.Paused, "Paused", "Paused. Discord is not muted anywhere.",
