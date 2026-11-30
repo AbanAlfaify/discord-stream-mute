@@ -246,11 +246,14 @@ function Scenario-Watcher([string]$device) {
     # A query must not start a scan. Windows sends no event when a session is unmuted from outside, so after
     # --unmute the probe stays unmuted until the next pass. Queries in between must not bring that pass forward.
     # The first unmute only finds the rhythm: once the safety scan has muted again, the next one is 5 s away.
-    # Any app that opens audio on the probe's device meanwhile starts a pass of its own, logged as a session
-    # event, which mutes the probe too. A try that sees one proves nothing either way and is made again.
+    # Any app that opens audio on the probe's device meanwhile starts a pass of its own and its follow-ups, and
+    # moves the next safety scan, so the probe is muted at another time. Such a pass is logged as a session event
+    # when it mutes the probe, then or in a follow-up. A try that logs one anywhere proves nothing either way and
+    # is made again. A query that started a pass would be logged as a safety scan.
     for ($try = 1; $try -le 3; $try++) {
         Start-Sleep -Milliseconds 1600
         $scans = Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]'
+        $from = (Log-Lines $dir).Count
         Run $exe @('--unmute') | Out-Null
         Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe .*\[safety scan\]') -gt $scans } 7000 20 | Out-Null
         Run $exe @('--unmute') | Out-Null
@@ -261,11 +264,13 @@ function Scenario-Watcher([string]$device) {
         $stateAfterQueries = Probe-State $dir
         $mutedAfterQueries = Log-Count $dir 'Muted DsmAudioProbe'
         $ms = Wait-Until { (Log-Count $dir 'Muted DsmAudioProbe') -gt $muted } 7000 20
-        $since = @(Log-Lines $dir | Where-Object { $_ -match 'Muted DsmAudioProbe' } | Select-Object -Skip $muted)
-        $line = $since | Select-Object -First 1
-        if (-not ($since | Where-Object { $_ -match '\[session event\]' })) { break }
+        $line = Log-Lines $dir | Where-Object { $_ -match 'Muted DsmAudioProbe' } | Select-Object -Skip $muted -First 1
+        $disturbed = @(Log-Lines $dir | Select-Object -Skip $from | Where-Object { $_ -match 'Muted DsmAudioProbe .*\[session event' }).Count -gt 0
+        if (-not $disturbed) { break }
     }
-    Check 'queries do not start a pass' ($stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') "try $try of 3: $answers queries answered in 2.5 s, probe still $stateAfterQueries; then: $line"
+    $tries = [Math]::Min($try, 3)
+    $said = if ($disturbed) { "not checked: an app that opened audio moved the passes in all $tries tries; last: $line" } else { "try $tries of 3: $answers queries answered in 2.5 s, probe still $stateAfterQueries; then: $line" }
+    Check 'queries do not start a pass' (-not $disturbed -and $stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') $said
 
     $out = Run $exe @('--pause')
     Check '--pause unmutes the probe' ((First-Line $out) -match '^Paused' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
