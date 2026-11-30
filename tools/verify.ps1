@@ -1,8 +1,10 @@
 # Rerunnable checks. Each switch exits non-zero on failure.
 #
-#   .\tools\verify.ps1 -Memory            Run a watcher from a scratch copy of the exe and compare its memory
-#                                         with tools\baseline-memory.txt. Fails if WinForms or System.Drawing
-#                                         is loaded in the watcher.
+#   .\tools\verify.ps1 -Memory            Run a watcher from a scratch copy of the exe and compare its private
+#                                         memory with tools\baseline-memory.txt. Fails if WinForms or
+#                                         System.Drawing is loaded in the watcher. The working set is printed and
+#                                         not gated: it sits at one of two levels about 1.5 MB apart, depending on
+#                                         whether another app opened audio early in the run, for any build.
 #   .\tools\verify.ps1 -Memory -Record    The same, then write the result as the new baseline.
 #   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures.
 #   .\tools\verify.ps1 -Shots             Open the real window over every fixture, dark and light, at 100% and 150%,
@@ -65,7 +67,20 @@ function Build-Probe([string]$folder, [string]$name = 'DsmAudioProbe') {
     return $probeExe
 }
 
+# Explorer writes a tray icon's entry back some time after it was removed, when the scratch folder is gone.
+# Entries of scratch copies whose exe no longer exists are swept at the start and the end of a run.
+function Remove-StaleTrayEntries {
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) 'DiscordStreamMute.'
+    Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
+        $path = (Get-ItemProperty $_.PSPath).ExecutablePath
+        if ($path -and $path.StartsWith($scratch, [StringComparison]::OrdinalIgnoreCase) -and $path -match '\\DiscordStreamMute\.(verify|live)\.' -and -not (Test-Path -LiteralPath $path)) {
+            Remove-Item -LiteralPath $_.PSPath -Recurse -Force
+        }
+    }
+}
+
 function Test-Memory {
+    Remove-StaleTrayEntries
     $exePath = (Resolve-Path -LiteralPath $Exe).Path
 
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N'))
@@ -125,10 +140,8 @@ function Test-Memory {
         if (-not $watcher.HasExited) { & $copy --stop | Out-Null }
         if (-not $watcher.WaitForExit(3000)) { $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null }
         if (-not $probe.HasExited) { $probe.Kill(); $probe.WaitForExit(3000) | Out-Null }
-        Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
-            if ((Get-ItemProperty $_.PSPath).ExecutablePath -eq $copy) { Remove-Item -LiteralPath $_.PSPath -Recurse -Force }
-        }
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-StaleTrayEntries
     }
 
     $ws = $samples | ForEach-Object { $_.WorkingSet }
@@ -159,7 +172,7 @@ function Test-Memory {
         $out = @(
             '# Memory baseline of the watcher, written by .\tools\verify.ps1 -Memory -Record.',
             '# State: idle and muting on the devices below, with the exe run from a scratch folder.',
-            "# The gate for a later build: median private MB within 0.5 of this, median working set MB within 1.",
+            "# The gate for a later build: median private MB within 0.5 of this. The working set is for reading only.",
             "commit: $sha",
             "exe_sha256_prefix: $exeHash",
             "measured: $((Get-Date).ToString('yyyy-MM-dd HH:mm'))",
@@ -181,9 +194,8 @@ function Test-Memory {
         $inv = [Globalization.CultureInfo]::InvariantCulture
         $privateDelta = [double]::Parse($result.private_mb_median, $inv) - [double]::Parse($base['private_mb_median'], $inv)
         $wsDelta = [double]::Parse($result.working_set_mb_median, $inv) - [double]::Parse($base['working_set_mb_median'], $inv)
-        Write-Host ("Against the baseline: private median {0:+0.00;-0.00} MB (gate 0.5), working set median {1:+0.00;-0.00} MB (gate 1)." -f $privateDelta, $wsDelta)
+        Write-Host ("Against the baseline: private median {0:+0.00;-0.00} MB (gate 0.5), working set median {1:+0.00;-0.00} MB (not gated)." -f $privateDelta, $wsDelta)
         if ($privateDelta -gt 0.5) { Fail "median private memory grew $($privateDelta.ToString('0.00')) MB over the baseline" }
-        if ($wsDelta -gt 1) { Fail "median working set grew $($wsDelta.ToString('0.00')) MB over the baseline" }
     }
     else {
         Write-Host "No baseline at $baselinePath to compare with. Run once with -Record."
@@ -223,6 +235,7 @@ function Test-Shots([string]$testsExe) {
 function Test-Live {
     $driver = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\DiscordStreamMute.Live.exe')).Path
     $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+    Remove-StaleTrayEntries
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.live.' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $folder | Out-Null
     try {
@@ -243,11 +256,9 @@ function Test-Live {
             $left | Stop-Process -Force
             Fail "$($left.Count) process(es) of the scratch copy outlived the run (pid $($left.Id -join ', ')); stopped them"
         }
-        Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object {
-            if ((Get-ItemProperty $_.PSPath).ExecutablePath -like "$folder\*") { Remove-Item -LiteralPath $_.PSPath -Recurse -Force }
-        }
         Start-Sleep -Milliseconds 300
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-StaleTrayEntries
     }
 }
 
