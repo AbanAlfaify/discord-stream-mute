@@ -9,8 +9,9 @@ namespace DiscordStreamMute.Tests
     // LiveWorld, the window's real world, over a scratch copy in %TEMP%: its
     // own settings.txt, locks and watcher names, a Startup and a Start menu
     // folder inside the copy, and a registry key that is never created.
-    // Windows audio is only read. The settings name an app no process is
-    // called, so nothing is ever muted or unmuted. Audio.WalkHook makes
+    // Windows audio is only read: the settings name an app no process is
+    // called, and the one new file a test lets a pick start, which names
+    // Discord, only picks a device that does not exist. Audio.WalkHook makes
     // Windows audio fail when a test says so. Nothing here opens a window.
     internal static partial class PresenterTests
     {
