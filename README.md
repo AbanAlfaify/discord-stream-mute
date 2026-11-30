@@ -99,10 +99,10 @@ because the C# compiler it uses ships with Windows.
 ## Commands
 
 Picking devices and pausing can also be done in a terminal, and `--status`
-shows what the window shows. Adding or removing one app is done in the window
-or in `settings.txt`, and Start with Windows only in the window. The exe is a
-windowed program, so in PowerShell end the commands that print something with
-`| Out-Host`.
+shows whether the watcher is muting and whether `settings.txt` can be used.
+Adding or removing one app is done in the window or in `settings.txt`, and
+Start with Windows only in the window. The exe is a windowed program, so in
+PowerShell end the commands that print something with `| Out-Host`.
 
 | Command | What it does |
 |---|---|
@@ -110,7 +110,7 @@ windowed program, so in PowerShell end the commands that print something with
 | `--install` | Install or upgrade without opening the window, and print what was set up. |
 | `--window` | Open the window of this copy without installing it. |
 | `--watch` | Run the watcher. This is what the login entry does. |
-| `--status` | Whether the watcher is muting, paused, not working, not responding or not running, then the login entry, current mute state and recent log. |
+| `--status` | Whether the watcher is muting, paused, not working, not responding or not running, then the login entry, whether `settings.txt` can be used, current mute state and recent log. |
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
 | `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. A pattern must be written exactly as it is saved. |

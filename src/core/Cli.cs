@@ -50,16 +50,26 @@ namespace DiscordStreamMute
             {
                 switch (a.Mode)
                 {
-                    case "list": ShowList(output, OneShot(a), notConnected); break;
-                    case "once": Act(output, OneShot(a), Audio.ActionMute, notConnected); break;
+                    case "list": ShowList(output, OneShot(a, output) ?? SettingsFile.Defaults(), notConnected); break;
+                    case "once":
+                        Settings once = OneShot(a, output);
+                        if (once == null) exitCode = 1;
+                        else Act(output, once, Audio.ActionMute, notConnected);
+                        break;
                     case "unmute":
+                        Settings unmute = OneShot(a, output);
+                        if (unmute == null)
+                        {
+                            exitCode = 1;
+                            break;
+                        }
                         if (WatcherMutesAgain(a.Devices))
                         {
                             output.AppendLine("Warning: the watcher is running and will mute Discord again within seconds. Use --pause or --stop first.");
                         }
-                        Act(output, OneShot(a), Audio.ActionUnmute, notConnected);
+                        Act(output, unmute, Audio.ActionUnmute, notConnected);
                         break;
-                    case "status": ShowStatus(output, OneShot(a), notConnected); break;
+                    case "status": ShowStatus(output, a, notConnected); break;
                     case "add-device": PickDevice(output, a.PickTarget, true); break;
                     case "remove-device": PickDevice(output, a.PickTarget, false); break;
                     case "pause": exitCode = Ask(output, WatcherRequest.Pause); break;
@@ -103,9 +113,25 @@ namespace DiscordStreamMute
             return exitCode;
         }
 
-        private static Settings OneShot(Arguments a)
+        // The saved settings, with --device and --app in their place for this
+        // run. Null when settings.txt cannot be used and no --device stands
+        // in for it: nothing can be said about what is picked then, and the
+        // output says why, as the window does.
+        private static Settings OneShot(Arguments a, StringBuilder o)
         {
-            Settings settings = SettingsFile.Load(Instance.Self);
+            Settings settings;
+            string why;
+            if (!SettingsFile.TryRead(Instance.Self.SettingsPath, out settings, out why))
+            {
+                if (a.Devices.Count == 0)
+                {
+                    bool missing = !File.Exists(Instance.Self.SettingsPath);
+                    o.AppendLine("The settings file cannot be used: " + why + ". A running watcher keeps muting what it last read. "
+                        + (missing ? "Put it back, or --add-device to start a new one with only that device picked." : SettingsFile.FixHint));
+                    return null;
+                }
+                settings = SettingsFile.Defaults();
+            }
             if (a.Devices.Count > 0) settings.Devices = a.Devices;
             if (a.Apps.Count > 0) settings.Apps = a.Apps;
             return settings;
@@ -296,7 +322,7 @@ namespace DiscordStreamMute
             }
         }
 
-        private static void ShowStatus(StringBuilder o, Settings settings, string notConnected)
+        private static void ShowStatus(StringBuilder o, Arguments a, string notConnected)
         {
             Instance me = Instance.Self;
             WatcherStatus status = WatcherLink.Send(WatcherRequest.Query);
@@ -315,7 +341,8 @@ namespace DiscordStreamMute
             else o.AppendLine("Login entry:  " + me.StartupLink + (LoginEntry.IsOn(me) ? "" : "   (turned off in Windows' startup apps)"));
             o.AppendLine("Settings:     " + me.SettingsPath);
             o.AppendLine();
-            Act(o, settings, Audio.ActionReport, notConnected);
+            Settings settings = OneShot(a, o);
+            if (settings != null) Act(o, settings, Audio.ActionReport, notConnected);
 
             if (File.Exists(me.LogPath))
             {

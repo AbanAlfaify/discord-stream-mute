@@ -615,6 +615,10 @@ function Scenario-Edges([string]$device) {
     $out = Run $deletedExe @('--remove-device', 'Made Up Headset')
     $code = $LASTEXITCODE
     Check '--remove-device with settings.txt deleted changes nothing and says so' ($code -ne 0 -and $out -match 'does not exist, so nothing was changed' -and -not (Test-Path -LiteralPath $deletedFile)) "exit ${code}: $(First-Line $out)"
+    $status = Run $deletedExe @('--status')
+    $listed = Run $deletedExe @('--list')
+    $said = 'The settings file cannot be used: settings.txt does not exist\. A running watcher keeps muting what it last read\.'
+    Check '--status and --list with settings.txt deleted say the file cannot be used, not that nothing is picked' ($status -match $said -and $status -notmatch 'No devices picked' -and $status -match '(?m)^Watcher:' -and $listed -match $said -and -not (Test-Path -LiteralPath $deletedFile)) (($status -split "`r?`n" | Where-Object { $_ -match 'cannot be used|No devices' }) -join ' / ')
     $out = Run $deletedExe @('--add-device', 'Made Up Headset')
     $saved = if (Test-Path -LiteralPath $deletedFile) { ([IO.File]::ReadAllLines($deletedFile) | Where-Object { $_ -match '^(device|app) =' }) -join ' / ' } else { 'no file' }
     Check '--add-device with settings.txt deleted starts a new file with only that device picked, and says so' ($out -match 'did not exist, so this started a new one with nothing else picked' -and $out -match 'Picked: Made Up Headset' -and $saved -eq 'device = Made Up Headset / app = Discord') (($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
