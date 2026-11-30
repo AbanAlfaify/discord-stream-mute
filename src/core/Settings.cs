@@ -298,7 +298,7 @@ namespace DiscordStreamMute
             // The text Refresh compares with, so the first pass does not log
             // the same problem a second time.
             lastProblem = problem;
-            log("Settings not applied: " + problem + ". Nothing is muted until it is fixed.");
+            log("Settings not applied: " + problem + ". The watcher mutes nothing until it is fixed.");
         }
 
         // Called when the file system reports a write, which a timestamp can miss.

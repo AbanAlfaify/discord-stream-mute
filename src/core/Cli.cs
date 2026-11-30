@@ -50,14 +50,14 @@ namespace DiscordStreamMute
             {
                 switch (a.Mode)
                 {
-                    case "list": ShowList(output, OneShot(a, output) ?? SettingsFile.Defaults(), notConnected); break;
+                    case "list": ShowList(output, OneShot(a, output, null), notConnected); break;
                     case "once":
-                        Settings once = OneShot(a, output);
+                        Settings once = OneShot(a, output, null);
                         if (once == null) exitCode = 1;
                         else Act(output, once, Audio.ActionMute, notConnected);
                         break;
                     case "unmute":
-                        Settings unmute = OneShot(a, output);
+                        Settings unmute = OneShot(a, output, null);
                         if (unmute == null)
                         {
                             exitCode = 1;
@@ -116,8 +116,9 @@ namespace DiscordStreamMute
         // The saved settings, with --device and --app in their place for this
         // run. Null when settings.txt cannot be used and no --device stands
         // in for it: nothing can be said about what is picked then, and the
-        // output says why, as the window does.
-        private static Settings OneShot(Arguments a, StringBuilder o)
+        // output says why, as the window does, and what the watcher keeps,
+        // from its answer (watcher, or a query when that is null).
+        private static Settings OneShot(Arguments a, StringBuilder o, WatcherStatus? watcher)
         {
             Settings settings;
             string why;
@@ -126,7 +127,7 @@ namespace DiscordStreamMute
                 if (a.Devices.Count == 0)
                 {
                     bool missing = !File.Exists(Instance.Self.SettingsPath);
-                    o.AppendLine("The settings file cannot be used: " + why + ". A running watcher keeps muting what it last read. "
+                    o.AppendLine("The settings file cannot be used: " + why + ". " + Keeps(watcher ?? WatcherLink.Send(WatcherRequest.Query)) + " "
                         + (missing ? "Put it back, or --add-device to start a new one with only that device picked." : SettingsFile.FixHint));
                     return null;
                 }
@@ -135,6 +136,19 @@ namespace DiscordStreamMute
             if (a.Devices.Count > 0) settings.Devices = a.Devices;
             if (a.Apps.Count > 0) settings.Apps = a.Apps;
             return settings;
+        }
+
+        // A running watcher keeps the picks it last read while settings.txt
+        // cannot be used. One that started on an unusable file never read any
+        // and applies none, so nothing is said about muting.
+        private static string Keeps(WatcherStatus watcher)
+        {
+            switch (watcher)
+            {
+                case WatcherStatus.NotRunning: return "No watcher is running.";
+                case WatcherStatus.NotResponding: return "The watcher does not answer.";
+                default: return "The running watcher keeps the picks it last read from the file, or none if it never could read it.";
+            }
         }
 
         // False for devices given with --device that nothing saved covers:
@@ -163,10 +177,14 @@ namespace DiscordStreamMute
             return byName != 0 ? byName : a.ProcessId.CompareTo(b.ProcessId);
         }
 
+        // Null settings: settings.txt cannot be used, so what is picked is not
+        // known, and nothing is marked.
         private static void ShowList(StringBuilder o, Settings settings, string notConnected)
         {
+            bool marks = settings != null;
+            if (!marks) settings = new Settings();
             List<SessionInfo> sessions = Audio.Scan(settings, Audio.ActionReport);
-            o.AppendLine("Playback devices and the apps on them. [x] marks what gets muted.");
+            o.AppendLine(marks ? "Playback devices and the apps on them. [x] marks what gets muted." : "Playback devices and the apps on them.");
             o.AppendLine();
             foreach (DeviceInfo device in DevicePicker.List(settings))
             {
@@ -177,7 +195,7 @@ namespace DiscordStreamMute
                     o.AppendLine();
                     continue;
                 }
-                o.AppendLine((device.Picked ? "[x] " : "[ ] ") + device.Name + (device.VoiceChat ? "   (the call itself plays here: leave it unpicked)" : ""));
+                o.AppendLine((marks ? (device.Picked ? "[x] " : "[ ] ") : "") + device.Name + (device.VoiceChat ? "   (the call itself plays here: leave it unpicked)" : ""));
                 List<SessionInfo> mine = sessions.FindAll(delegate(SessionInfo s) { return s.DeviceId == id; });
                 mine.Sort(CompareSessions);
                 if (mine.Count == 0) o.AppendLine("        (no app sessions)");
@@ -341,7 +359,7 @@ namespace DiscordStreamMute
             else o.AppendLine("Login entry:  " + me.StartupLink + (LoginEntry.IsOn(me) ? "" : "   (turned off in Windows' startup apps)"));
             o.AppendLine("Settings:     " + me.SettingsPath);
             o.AppendLine();
-            Settings settings = OneShot(a, o);
+            Settings settings = OneShot(a, o, status);
             if (settings != null) Act(o, settings, Audio.ActionReport, notConnected);
 
             if (File.Exists(me.LogPath))

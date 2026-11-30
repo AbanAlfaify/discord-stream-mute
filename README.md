@@ -160,8 +160,9 @@ app = Discord
 - `app` is a process name without `.exe`.
 - A line that is not `device = ...` or `app = ...` is ignored, and the watcher
   logs it. A file that is empty, cannot be read, or has been deleted is not
-  applied: a running watcher keeps muting on the last good settings and logs
-  why, and the window says that the settings file cannot be used. A pick or
+  applied: a running watcher keeps the last good settings it read, or has none
+  if it started on such a file, and logs why. The window and `--status` say
+  that the settings file cannot be used, and `--list` marks no device. A pick or
   app change fails until an empty or unreadable file is fixed or deleted.
   After a delete, a change in the window, or Start muting, first puts back
   the picks and apps the window shows, so no other row changes.

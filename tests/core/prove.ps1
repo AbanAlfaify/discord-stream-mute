@@ -669,8 +669,13 @@ function Scenario-Edges([string]$device) {
     Check '--remove-device with settings.txt deleted changes nothing and says so' ($code -ne 0 -and $out -match 'does not exist, so nothing was changed' -and -not (Test-Path -LiteralPath $deletedFile)) "exit ${code}: $(First-Line $out)"
     $status = Run $deletedExe @('--status')
     $listed = Run $deletedExe @('--list')
-    $said = 'The settings file cannot be used: settings.txt does not exist\. A running watcher keeps muting what it last read\.'
-    Check '--status and --list with settings.txt deleted say the file cannot be used, not that nothing is picked' ($status -match $said -and $status -notmatch 'No devices picked' -and $status -match '(?m)^Watcher:' -and $listed -match $said -and -not (Test-Path -LiteralPath $deletedFile)) (($status -split "`r?`n" | Where-Object { $_ -match 'cannot be used|No devices' }) -join ' / ')
+    # No watcher runs from this copy, and one that started on an unusable file would mute nothing: neither may be
+    # said to keep muting. With nothing known about the picks, --list marks no device.
+    $said = 'The settings file cannot be used: settings\.txt does not exist\. No watcher is running\.'
+    $marked = @($listed -split "`r?`n" | Where-Object { $_ -match '^\[[x ]\] |\[x\] marks' })
+    Check '--status and --list with settings.txt deleted say the file cannot be used, not that nothing is picked or that muting goes on' ($status -match $said -and $status -notmatch 'No devices picked|keeps muting' -and $status -match '(?m)^Watcher:' -and $listed -match $said -and $listed -notmatch 'keeps muting' -and -not (Test-Path -LiteralPath $deletedFile)) (($status -split "`r?`n" | Where-Object { $_ -match 'cannot be used|No devices' }) -join ' / ')
+    Check '--list with settings.txt deleted marks no device and has no [x] legend' ($marked.Count -eq 0 -and $listed -match '(?m)^Playback devices and the apps on them\.\s*$') ("marked lines: " + ($marked -join ' / ') + "; first line: " + (First-Line $listed))
+
     $out = Run $deletedExe @('--add-device', 'Made Up Headset')
     $saved = if (Test-Path -LiteralPath $deletedFile) { ([IO.File]::ReadAllLines($deletedFile) | Where-Object { $_ -match '^(device|app) =' }) -join ' / ' } else { 'no file' }
     Check '--add-device with settings.txt deleted starts a new file with only that device picked, and says so' ($out -match 'did not exist, so this started a new one with nothing else picked' -and $out -match 'Picked: Made Up Headset' -and $saved -eq 'device = Made Up Headset / app = Discord') (($out -replace "`r?`n", ' / ') + "; settings.txt: $saved")
