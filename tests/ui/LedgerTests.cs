@@ -152,6 +152,44 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        // The other direction: the window opens with the headset plugged in, picked by its own name and a wildcard,
+        // or by two wildcards, and then it is unplugged. Each saved entry then gets a not-connected row of its own,
+        // the name's under the headset's own key. It stays one row, unplugged and plugged in again.
+        private static void WildcardsUnpluggedAfterOpening()
+        {
+            string[][] cases = { new[] { FixtureWorld.Arctis, "Headphones (*Arctis*)" }, new[] { "Headphones (*Arctis*)", "*Arctis*" } };
+            foreach (string[] saved in cases)
+            {
+                string what = string.Join(" and ", saved);
+                FixtureWorld world = FixtureWorld.Create("on");
+                world.Model.SavedDevices.Remove(FixtureWorld.Arctis);
+                world.Model.SavedDevices.AddRange(saved);
+                DeviceSnapshot arctis = Find(world, FixtureWorld.Arctis);
+                arctis.CoveredBy.Clear();
+                arctis.CoveredBy.AddRange(saved);
+                RowLedger ledger = new RowLedger();
+                int rows = Keys(Show(world, ledger, false)).Count;
+
+                world.Model.Devices.Remove(arctis);
+                List<DeviceSnapshot> entries = new List<DeviceSnapshot>();
+                foreach (string entry in saved) entries.Add(SavedEntry(entry, saved));
+                world.Model.Devices.AddRange(entries);
+                for (int read = 1; read <= 2; read++)
+                {
+                    WindowView v = Show(world, ledger, false);
+                    Equal(rows, Keys(v).Count, "with " + what + " saved, unplugged it is still one row, read " + read);
+                    Equal("Headphones (Arctis Nova Pro Wireless), Not connected", string.Join(" | ", TickedAway(v).ToArray()), "with " + what + " saved, the headset is the one ticked Not connected row, read " + read);
+                    Equal("Headphones (Arctis Nova Pro Wireless) is not connected. It will be muted again when it comes back.", v.Status.Sub, "with " + what + " saved, the status names the headset once, read " + read);
+                }
+
+                foreach (DeviceSnapshot entry in entries) world.Model.Devices.Remove(entry);
+                world.Model.Devices.Add(arctis);
+                WindowView back = Show(world, ledger, false);
+                Equal(rows, Keys(back).Count, "with " + what + " saved, plugged in again it is still one row");
+                Equal("Nothing needs your attention.", back.Status.Sub, "with " + what + " saved, plugged in again the status counts no device as away");
+            }
+        }
+
         // A not-connected row as DevicePicker.List gives a saved entry: covered by every saved entry that covers it.
         private static DeviceSnapshot SavedEntry(string text, string[] saved)
         {

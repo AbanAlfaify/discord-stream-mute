@@ -139,6 +139,7 @@ namespace DiscordStreamMute
         // A saved pattern's not-connected row, keyed by the pattern, shown as
         // the remembered device it matched instead of a row of its own.
         private readonly Dictionary<DeviceKey, DeviceKey> aliases = new Dictionary<DeviceKey, DeviceKey>();
+        private readonly HashSet<DeviceKey> seenConnected = new HashSet<DeviceKey>();
         private HashSet<string> saved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<DeviceKey, Tick> pending = new Dictionary<DeviceKey, Tick>();
         private readonly Dictionary<DeviceKey, DateTime> notMutedSince = new Dictionary<DeviceKey, DateTime>();
@@ -162,6 +163,8 @@ namespace DiscordStreamMute
                 if (!last.ContainsKey(device.Key) && aliases.TryGetValue(device.Key, out remembered) && present.Contains(remembered)) continue;
                 if (!last.ContainsKey(device.Key) && Remembered(device, out remembered))
                 {
+                    // Its device's row is in this snapshot already, through its own name.
+                    if (present.Contains(remembered)) continue;
                     device = AsRemembered(device, remembered);
                 }
                 else if (!last.ContainsKey(device.Key) && TakesOver(device, out pattern))
@@ -186,7 +189,11 @@ namespace DiscordStreamMute
                 }
                 last[device.Key] = device;
                 present.Add(device.Key);
-                if (device.Connected) Absorb(device.Key);
+                if (device.Connected)
+                {
+                    seenConnected.Add(device.Key);
+                    Absorb(device.Key);
+                }
             }
             // Nothing on top means the fold is all there is: open it, and keep
             // it open when a row joins the top, so no row vanishes by itself.
@@ -231,15 +238,16 @@ namespace DiscordStreamMute
 
         // DevicePicker.List gives a saved wildcard that covers no connected
         // device a not-connected row of its own. When that wildcard matches a
-        // device the window already shows, and that device is gone, it is
-        // that device's row.
+        // device the window has shown connected, and that device is gone, it
+        // is that device's row. The device may be in this snapshot already,
+        // not connected, through a saved entry of its own name.
         private bool Remembered(DeviceSnapshot device, out DeviceKey remembered)
         {
             if (aliases.TryGetValue(device.Key, out remembered)) return !present.Contains(remembered);
             if (device.Connected) return false;
             foreach (DeviceKey key in order)
             {
-                if (present.Contains(key) || !last[key].Connected) continue;
+                if (!seenConnected.Contains(key) || (present.Contains(key) && last[key].Connected)) continue;
                 if (Audio.Matches(device.PickName ?? "", last[key].PickName ?? ""))
                 {
                     remembered = key;

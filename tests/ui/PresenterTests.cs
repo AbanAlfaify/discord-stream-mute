@@ -46,6 +46,7 @@ namespace DiscordStreamMute.Tests
             Test("a device under its own wildcard keeps its row when unplugged", WildcardUnplugged);
             Test("a wildcard's own row becomes the device it picks once that is plugged in", WildcardPluggedInLater);
             Test("a headset saved by its name and a wildcard, or by two wildcards, is one row once plugged in", WildcardsPluggedInLater);
+            Test("a headset saved by its name and a wildcard, or by two wildcards, is one row once unplugged after the window opened", WildcardsUnpluggedAfterOpening);
             Test("the fold that opened itself stays open when a row joins the top", FoldStaysOpen);
             Test("a gap in reading restarts the not-applied clock", NotAppliedAfterGap);
             Test("an audio problem while paused keeps Resume muting", AudioProblemWhilePaused);
