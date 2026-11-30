@@ -86,8 +86,10 @@ namespace DiscordStreamMute.Tests
             return "#" + c.R.ToString("X2") + c.G.ToString("X2") + c.B.ToString("X2");
         }
 
-        // Every row's MSAA location is the same before and after a posted
-        // click, and the clicked row's checked state flips.
+        // Every row's MSAA location is the same before and after a row is
+        // toggled through its default action, and the row's checked state flips.
+        // Not a posted click: WinForms raises Click only when the control is
+        // the window under the click point, and these windows are off-screen.
         private static void CheckRowsStay(Child child, string name)
         {
             List<Acc> rows = child.Rows();
@@ -100,10 +102,15 @@ namespace DiscordStreamMute.Tests
             foreach (Acc row in rows) before[row.Name.Split(',')[0]] = row.Location;
             Acc target = rows.Find(delegate(Acc r) { return !r.Name.StartsWith("Voice chat", StringComparison.Ordinal); });
             bool wasChecked = target.Checked;
-            child.Click(target);
+            target.DoDefault();
+            int waited = 0;
+            while (target.Checked == wasChecked && waited < 3000)
+            {
+                Thread.Sleep(50);
+                waited += 50;
+            }
+            if (target.Checked == wasChecked) Fail(name + ": toggling \"" + target.Name + "\" did not flip its tick in 3 s");
             child.WaitApplied();
-            Thread.Sleep(200);
-            if (target.Checked == wasChecked) Fail(name + ": a posted click on \"" + target.Name + "\" did not flip its tick");
             foreach (Acc row in child.Rows())
             {
                 string key = row.Name.Split(',')[0];
@@ -114,9 +121,12 @@ namespace DiscordStreamMute.Tests
         }
 
         // Tab order, Space on a row, the fold, and the names Narrator reads.
+        // Nothing here takes focus: focus would activate the window and bring
+        // it in front of whoever is using the PC.
         public static int Msaa(string fixture)
         {
-            using (Child child = Child.Start(fixture, "dark", "100"))
+            string tabFile = Path.Combine(Path.GetTempPath(), "DsmTests.tab." + Guid.NewGuid().ToString("N") + ".txt");
+            using (Child child = Child.Start(fixture, "dark", "100", " --tab-order \"" + tabFile + "\""))
             {
                 Acc status = child.Find(AccRole.StaticText, null);
                 Console.WriteLine("Status: " + status.Describe());
@@ -128,39 +138,25 @@ namespace DiscordStreamMute.Tests
                 Console.WriteLine("Fold: " + fold.Describe());
 
                 Console.WriteLine();
-                Console.WriteLine("Tab order from the first status button:");
-                Acc first = child.FirstStatusButton();
-                first.TakeFocus();
-                Thread.Sleep(200);
-                List<string> order = new List<string>();
-                for (int i = 0; i < 9; i++)
-                {
-                    Acc focused = child.Focused();
-                    string line = focused == null ? "(nothing)" : focused.Describe();
-                    Console.WriteLine("  " + (i + 1) + ". " + line);
-                    order.Add(line);
-                    child.Key(0x09);
-                    Thread.Sleep(150);
-                }
+                Console.WriteLine("Tab order, read inside the window as SelectNextControl walks it:");
+                string[] order = File.ReadAllLines(tabFile);
+                File.Delete(tabFile);
+                for (int i = 0; i < order.Length; i++) Console.WriteLine("  " + (i + 1) + ". " + order[i]);
+                string[] expected = { "PushButton \"Pause muting\"", "CheckButton \"StreamApps (Elgato Virtual Audio), Not muted\"",
+                    "PushButton \"Add app\"", "CheckButton \"Start with Windows\"", "PushButton \"Open log\"" };
+                if (string.Join("|", order) != string.Join("|", expected))
+                    Fail("tab order is not status buttons, the list as one stop, Add app, Start with Windows, Open log");
 
                 Console.WriteLine();
-                Console.WriteLine("Into the list, Down twice, then Space:");
-                first.TakeFocus();
-                Thread.Sleep(100);
-                child.Key(0x09);
-                Thread.Sleep(150);
-                child.Key(0x28);
-                Thread.Sleep(100);
-                child.Key(0x28);
-                Thread.Sleep(150);
-                Acc row = child.Focused();
-                Console.WriteLine("  focused: " + row.Describe());
+                Console.WriteLine("Space posted to a row that does not have focus:");
+                Acc row = child.Rows()[2];
+                Console.WriteLine("  before: " + row.Describe());
                 bool was = row.Checked;
-                child.Key(0x20);
+                child.KeyTo(row, 0x20);
                 child.WaitApplied();
                 Thread.Sleep(200);
-                Console.WriteLine("  after Space: " + row.Describe());
-                if (row.Checked == was) Fail("Space did not toggle the focused row");
+                Console.WriteLine("  after:  " + row.Describe());
+                if (row.Checked == was) Fail("Space did not toggle the row");
                 Console.WriteLine("  status now: " + status.Name);
 
                 Console.WriteLine();
@@ -251,11 +247,6 @@ namespace DiscordStreamMute.Tests
             acc.accDoDefaultAction(0);
         }
 
-        public void TakeFocus()
-        {
-            acc.accSelect(1, 0);
-        }
-
         public string Describe()
         {
             StringBuilder s = new StringBuilder();
@@ -309,27 +300,38 @@ namespace DiscordStreamMute.Tests
 
         public static Child Start(string fixture, string theme, string scale)
         {
+            return Start(fixture, theme, scale, "");
+        }
+
+        public static Child Start(string fixture, string theme, string scale, string extra)
+        {
             string ready = @"Local\DsmTests.Applied." + Guid.NewGuid().ToString("N");
             EventWaitHandle applied = new EventWaitHandle(false, EventResetMode.AutoReset, ready);
             ProcessStartInfo info = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,
-                "window " + fixture + " --theme " + theme + " --scale " + scale + " --ready " + ready);
+                "window " + fixture + " --theme " + theme + " --scale " + scale + " --ready " + ready + extra);
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             Process process = Process.Start(info);
-            if (!applied.WaitOne(15000)) throw new TimeoutException("The " + fixture + " window never applied a snapshot.");
-            IntPtr hwnd = IntPtr.Zero;
-            for (int i = 0; i < 100 && hwnd == IntPtr.Zero; i++)
+            try
             {
-                Thread.Sleep(50);
-                process.Refresh();
-                if (process.MainWindowHandle != IntPtr.Zero && Win.IsWindowVisible(process.MainWindowHandle)) hwnd = process.MainWindowHandle;
+                if (!applied.WaitOne(15000)) throw new TimeoutException("The " + fixture + " window never applied a snapshot.");
+                IntPtr hwnd = IntPtr.Zero;
+                for (int i = 0; i < 100 && hwnd == IntPtr.Zero; i++)
+                {
+                    Thread.Sleep(50);
+                    hwnd = Win.TopWindowOf(process.Id);
+                }
+                if (hwnd == IntPtr.Zero) throw new TimeoutException("The " + fixture + " window never showed.");
+                Thread.Sleep(500);
+                return new Child(process, applied, hwnd);
             }
-            if (hwnd == IntPtr.Zero) throw new TimeoutException("The " + fixture + " window never showed.");
-            // WinForms raises Click only when the control is the window under
-            // the click point, so no other window may cover this one.
-            Win.SetWindowPos(hwnd, (IntPtr)(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
-            Thread.Sleep(500);
-            return new Child(process, applied, hwnd);
+            catch
+            {
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit(3000);
+                applied.Dispose();
+                throw;
+            }
         }
 
         public void WaitApplied()
@@ -420,46 +422,12 @@ namespace DiscordStreamMute.Tests
             throw new InvalidOperationException("No " + role + " named " + nameStart);
         }
 
-        public Acc FirstStatusButton()
+        // Posts a key press to one control's window, without giving it focus.
+        public void KeyTo(Acc control, int vk)
         {
-            Acc best = null;
-            foreach (Acc a in All())
-            {
-                if (a.Role != AccRole.PushButton || !Win.IsWindowVisible(a.Hwnd)) continue;
-                if (best == null || a.Location.Y < best.Location.Y || (a.Location.Y == best.Location.Y && a.Location.X < best.Location.X)) best = a;
-            }
-            return best;
-        }
-
-        public Acc Focused()
-        {
-            Win.GUITHREADINFO info = new Win.GUITHREADINFO();
-            info.cbSize = Marshal.SizeOf(info);
-            uint pid;
-            uint thread = Win.GetWindowThreadProcessId(Hwnd, out pid);
-            if (!Win.GetGUIThreadInfo(thread, ref info) || info.hwndFocus == IntPtr.Zero) return null;
-            return Win.AccFromWindow(info.hwndFocus);
-        }
-
-        public void Key(int vk)
-        {
-            Acc focused = Focused();
-            IntPtr target = focused == null ? Hwnd : focused.Hwnd;
             uint scan = Win.MapVirtualKey((uint)vk, 0);
-            Win.PostMessage(target, 0x0100, (IntPtr)vk, (IntPtr)(1 | (scan << 16)));
-            Win.PostMessage(target, 0x0101, (IntPtr)vk, (IntPtr)(1 | (scan << 16) | (3u << 30)));
-        }
-
-        public void Click(Acc control)
-        {
-            Rectangle r = control.Location;
-            Win.POINT p = new Win.POINT();
-            p.X = r.X + r.Width / 2;
-            p.Y = r.Y + r.Height / 2;
-            Win.ScreenToClient(control.Hwnd, ref p);
-            IntPtr at = (IntPtr)((p.Y << 16) | (p.X & 0xFFFF));
-            Win.PostMessage(control.Hwnd, 0x0201, (IntPtr)1, at);
-            Win.PostMessage(control.Hwnd, 0x0202, IntPtr.Zero, at);
+            Win.PostMessage(control.Hwnd, 0x0100, (IntPtr)vk, (IntPtr)(1 | (scan << 16)));
+            Win.PostMessage(control.Hwnd, 0x0101, (IntPtr)vk, (IntPtr)(1 | (scan << 16) | (3u << 30)));
         }
 
         public void Dispose()
@@ -482,31 +450,37 @@ namespace DiscordStreamMute.Tests
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X, Y; }
 
-        [StructLayout(LayoutKind.Sequential)]
-        public struct GUITHREADINFO
-        {
-            public int cbSize;
-            public uint flags;
-            public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
-            public RECT rcCaret;
-        }
-
         public delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
 
-        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
         [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref POINT p);
-        [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hwnd, ref POINT p);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd, EnumProc proc, IntPtr lParam);
         [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
         [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-        [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT value, int size);
         [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object acc);
+
+        [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+
+        // The visible top-level window of a process. Process.MainWindowHandle
+        // skips it: without a taskbar button the form is an owned window.
+        public static IntPtr TopWindowOf(int processId)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr hwnd, IntPtr unused)
+            {
+                uint pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                if (pid != processId || !IsWindowVisible(hwnd)) return true;
+                found = hwnd;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
 
         public static Acc AccFromWindow(IntPtr hwnd)
         {

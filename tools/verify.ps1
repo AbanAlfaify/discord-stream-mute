@@ -5,6 +5,10 @@
 #                                         is loaded in the watcher.
 #   .\tools\verify.ps1 -Memory -Record    The same, then write the result as the new baseline.
 #   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures.
+#   .\tools\verify.ps1 -Shots             Open the real window over every fixture, dark and light, at 100% and 150%,
+#                                         capture each with PrintWindow into -ShotsDir, check that the client corners
+#                                         and caption are the Ground token and that no row moves when one is clicked,
+#                                         then drive one window through MSAA (tab order, Space, the fold, names).
 #   -Live                                 Not built yet.
 #
 # The watcher mutex is machine-wide until the core unit scopes it per copy, so -Memory refuses to run while any
@@ -17,6 +21,7 @@ param(
     [switch]$Memory,
     [switch]$Record,
     [string]$Exe = (Join-Path $PSScriptRoot '..\DiscordStreamMute.exe'),
+    [string]$ShotsDir = (Join-Path ([IO.Path]::GetTempPath()) 'DiscordStreamMute.shots'),
     [int]$WarmupSeconds = 60,
     [int]$Seconds = 180,
     [int]$IntervalSeconds = 5,
@@ -162,14 +167,32 @@ function Test-Unit([string]$testsExe) {
     if ($LASTEXITCODE -ne 0) { Fail "the presenter tests failed (exit code $LASTEXITCODE)" }
 }
 
+# The test windows open off every screen, never activated and without a taskbar button, so a run
+# never gets in the way of whoever is using the PC. None may outlive the run.
+function Test-Shots([string]$testsExe) {
+    if (Test-Path -LiteralPath $ShotsDir) { Remove-Item -LiteralPath $ShotsDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $ShotsDir | Out-Null
+    & $testsExe shots $ShotsDir | Where-Object { $_ -notlike 'Saved *' } | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "a window invariant failed (exit code $LASTEXITCODE)" }
+    $transcript = Join-Path $ShotsDir 'msaa.txt'
+    & $testsExe msaa on | Tee-Object -FilePath $transcript | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "the MSAA drive failed (exit code $LASTEXITCODE)" }
+    Write-Host "PNGs and the MSAA transcript are in $ShotsDir. Look at each PNG beside its C artboard."
+    $left = @(Get-Process -Name 'DiscordStreamMute.Tests' -ErrorAction SilentlyContinue)
+    if ($left.Count -gt 0) {
+        $left | Stop-Process -Force
+        Fail "$($left.Count) test window process(es) outlived the run (pid $($left.Id -join ', ')); stopped them"
+    }
+}
+
 if (-not ($Unit -or $Shots -or $Live -or $Memory)) {
-    Write-Host 'Pick a check: -Unit or -Memory (-Shots and -Live are not built yet).'
+    Write-Host 'Pick a check: -Unit, -Shots or -Memory (-Live is not built yet).'
     exit 2
 }
-foreach ($notBuilt in @(@('Shots', $Shots), @('Live', $Live))) {
-    if ($notBuilt[1]) { Fail "-$($notBuilt[0]) is not built yet" }
-}
-if ($Unit) { Test-Unit (Build-Tests) }
+if ($Live) { Fail '-Live is not built yet' }
+if ($Unit -or $Shots) { $testsExe = Build-Tests }
+if ($Unit) { Test-Unit $testsExe }
+if ($Shots) { Test-Shots $testsExe }
 if ($Memory) { Test-Memory }
 
 if ($failed) { exit 1 }
