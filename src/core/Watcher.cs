@@ -112,6 +112,16 @@ namespace DiscordStreamMute
                 if (quit) break;
                 Wait(handles, control != null && control.Tray.Refused);
                 if (control != null) control.Pump();
+
+                // Once, after the first full turn: by now everything a turn
+                // runs has been compiled. Trimming earlier lets the rest of
+                // the turn pull the compiler back into memory, where it then
+                // stays (measured: 1.4 MB of working set).
+                if (!trimmed)
+                {
+                    trimmed = true;
+                    TrimMemory();
+                }
             }
 
             if (control != null)
@@ -168,11 +178,6 @@ namespace DiscordStreamMute
             // minute). Almost nothing here stays alive between passes, so
             // cleaning up after each one is cheap and keeps memory flat.
             GC.Collect();
-            if (!trimmed)
-            {
-                trimmed = true;
-                TrimMemory();
-            }
 
             if (ok)
             {
