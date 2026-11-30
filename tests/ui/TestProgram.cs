@@ -13,6 +13,7 @@ namespace DiscordStreamMute.Tests
     //                                      the real MainWindow over a fixture, off-screen and never activated
     //   shots <out folder> [fixture]       every fixture (or one) as PNGs, captured from outside, plus the invariants
     //   msaa <fixture>                     drive one window through MSAA and print what it reads
+    //   soak [n]                           one window through n x 3000 snapshots, themes, DPI changes and closes, in this process
     //   icon <path>                        write assets/app.ico
     internal static class TestProgram
     {
@@ -26,6 +27,7 @@ namespace DiscordStreamMute.Tests
                 if (mode == "window" && args.Length > 1) return Window(args);
                 if (mode == "shots" && args.Length > 1) return ShotDriver.Shots(args[1], args.Length > 2 ? args[2] : null);
                 if (mode == "msaa" && args.Length > 1) return ShotDriver.Msaa(args[1]);
+                if (mode == "soak") return Soak.Run(args.Length > 1 ? int.Parse(args[1]) : 1);
                 if (mode == "icon" && args.Length > 1) return IconMaker.Write(args[1]);
             }
             catch (Exception ex)
@@ -33,7 +35,7 @@ namespace DiscordStreamMute.Tests
                 Console.WriteLine("Error: " + ex);
                 return 1;
             }
-            Console.WriteLine("DiscordStreamMute.Tests.exe unit | window <fixture> [--theme t] [--scale s] [--ready e] [--tab-order f] | shots <folder> [fixture] | msaa <fixture> | icon <path>");
+            Console.WriteLine("DiscordStreamMute.Tests.exe unit | window <fixture> [--theme t] [--scale s] [--ready e] [--tab-order f] | shots <folder> [fixture] | msaa <fixture> | soak [n] | icon <path>");
             Console.WriteLine("Fixtures: " + string.Join(", ", FixtureWorld.Fixtures));
             return 2;
         }

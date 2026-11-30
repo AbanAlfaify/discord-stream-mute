@@ -9,6 +9,11 @@
 #                                         capture each with PrintWindow into -ShotsDir, check that the client corners
 #                                         and caption are the Ground token and that no row moves when one is clicked,
 #                                         then drive one window through MSAA (tab order, Space, the fold, names).
+#   .	oolserify.ps1 -Soak              One window in the test exe's own process through thousands of snapshots,
+#                                         theme and DPI changes, Add app after a theme change, and 40 open/close
+#                                         cycles. Fails when GDI or USER objects, private bytes or threads keep
+#                                         growing, when a close leaves the window or its pump thread behind, or when
+#                                         anything throws on the UI thread.
 #   -Live                                 Not built yet.
 #
 # The watcher mutex is machine-wide until the core unit scopes it per copy, so -Memory refuses to run while any
@@ -17,6 +22,7 @@
 param(
     [switch]$Unit,
     [switch]$Shots,
+    [switch]$Soak,
     [switch]$Live,
     [switch]$Memory,
     [switch]$Record,
@@ -168,7 +174,16 @@ function Test-Unit([string]$testsExe) {
 }
 
 # The test windows open off every screen, never activated and without a taskbar button, so a run
-# never gets in the way of whoever is using the PC. None may outlive the run.
+# never gets in the way of whoever is using the PC. None may outlive the run. Only this run's exe
+# is looked at: another copy's run, in another worktree, may be going at the same time.
+function Stop-Leftovers([string]$testsExe) {
+    $left = @(Get-Process -Name 'DiscordStreamMute.Tests' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $testsExe })
+    if ($left.Count -gt 0) {
+        $left | Stop-Process -Force
+        Fail "$($left.Count) test window process(es) outlived the run (pid $($left.Id -join ', ')); stopped them"
+    }
+}
+
 function Test-Shots([string]$testsExe) {
     if (Test-Path -LiteralPath $ShotsDir) { Remove-Item -LiteralPath $ShotsDir -Recurse -Force }
     New-Item -ItemType Directory -Path $ShotsDir | Out-Null
@@ -178,21 +193,24 @@ function Test-Shots([string]$testsExe) {
     & $testsExe msaa on | Tee-Object -FilePath $transcript | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "the MSAA drive failed (exit code $LASTEXITCODE)" }
     Write-Host "PNGs and the MSAA transcript are in $ShotsDir. Look at each PNG beside its C artboard."
-    $left = @(Get-Process -Name 'DiscordStreamMute.Tests' -ErrorAction SilentlyContinue)
-    if ($left.Count -gt 0) {
-        $left | Stop-Process -Force
-        Fail "$($left.Count) test window process(es) outlived the run (pid $($left.Id -join ', ')); stopped them"
-    }
+    Stop-Leftovers $testsExe
 }
 
-if (-not ($Unit -or $Shots -or $Live -or $Memory)) {
-    Write-Host 'Pick a check: -Unit, -Shots or -Memory (-Live is not built yet).'
+function Test-Soak([string]$testsExe) {
+    & $testsExe soak | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "the soak failed (exit code $LASTEXITCODE)" }
+    Stop-Leftovers $testsExe
+}
+
+if (-not ($Unit -or $Shots -or $Soak -or $Live -or $Memory)) {
+    Write-Host 'Pick a check: -Unit, -Shots, -Soak or -Memory (-Live is not built yet).'
     exit 2
 }
 if ($Live) { Fail '-Live is not built yet' }
-if ($Unit -or $Shots) { $testsExe = Build-Tests }
+if ($Unit -or $Shots -or $Soak) { $testsExe = Build-Tests }
 if ($Unit) { Test-Unit $testsExe }
 if ($Shots) { Test-Shots $testsExe }
+if ($Soak) { Test-Soak $testsExe }
 if ($Memory) { Test-Memory }
 
 if ($failed) { exit 1 }
