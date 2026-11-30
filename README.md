@@ -169,8 +169,9 @@ app = Discord
   writes it, so the window, `--status` and `--list` leave a deleted file
   deleted.
 - A device that drops out of the file this way, or by a hand edit, is not
-  unmuted. Discord stays muted on it until Discord restarts, or until you
-  tick and untick it in the window.
+  unmuted. Windows remembers that mute for Discord's exe on that device, so
+  Discord stays muted there even after it restarts. To end it, tick and
+  untick the device in the window, or run `--unmute --device "<name>"`.
 - The program rewrites the whole file when you pick or unpick, so comments you
   add by hand are lost then.
 

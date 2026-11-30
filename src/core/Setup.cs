@@ -201,7 +201,7 @@ namespace DiscordStreamMute
                     }
                 }
                 catch (Exception ex) { problem = ex.Message; }
-                if (problem != null) notes.Add("Could not unmute (" + problem + "). Anything the watcher muted stays muted until that app restarts.");
+                if (problem != null) notes.Add("Could not unmute (" + problem + "). Anything the watcher muted stays muted, even after that app restarts, until you unmute it in the volume mixer.");
 
                 LoginEntry.Set(target, false);
                 TryDelete(target.StartMenuLink);
