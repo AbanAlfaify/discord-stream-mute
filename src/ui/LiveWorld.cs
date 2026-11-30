@@ -93,11 +93,16 @@ namespace DiscordStreamMute
                     // status is the one the first read found.
                     return Unchanged(Facts(problemCommand, s));
                 default:
-                    // Failed: the command changed nothing, and why. Only a read
-                    // that could use settings.txt and Windows audio judges it.
-                    // Once what the command was about has changed, or what the
-                    // first read could not use can be used, it is over.
-                    return Unchanged(s.SettingsProblem == null && s.AudioProblem == null ? Facts(problemCommand, s) : null);
+                    // Failed: the command changed nothing, and why. Once what
+                    // the command was about has changed, it is over. A tick or
+                    // an app change is about settings.txt and Windows audio, so
+                    // only a read that could use both judges it, and once what
+                    // the first read could not use can be used, it is over. The
+                    // others are about what every read shows.
+                    bool aboutTheFile = problemCommand.Kind == CommandKind.Pick || problemCommand.Kind == CommandKind.Unpick
+                        || problemCommand.Kind == CommandKind.AddApp || problemCommand.Kind == CommandKind.RemoveApp;
+                    bool unusable = s.SettingsProblem != null || s.AudioProblem != null;
+                    return Unchanged(aboutTheFile && unusable ? null : Facts(problemCommand, s));
             }
         }
 

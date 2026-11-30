@@ -201,6 +201,30 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        // A refused pause whose first read after it cannot use Windows audio. Whether the watcher paused does not
+        // depend on audio or settings.txt, so that read judges it too, and the notice is there once audio is back.
+        private static void WorldFailedPauseSurvivesABadRead()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            using (StandIn watcher = new StandIn(copy.Instance))
+            {
+                watcher.RefusePause = true;
+                Snapshot s = copy.World.Read();
+                copy.World.Do(Command.Of(CommandKind.Pause));
+                FailAudio(delegate { return true; });
+                s = copy.World.Read();
+                True(s.AudioProblem != null && Failed(s), "the first read after the refused pause cannot use audio: " + Problem(s));
+                Audio.WalkHook = null;
+                WindowView v = copy.Show(out s);
+                Equal("That change did not go through.", v.Status.Headline, "once audio is back the refused pause is shown, since the watcher is still muting");
+                File.WriteAllText(copy.Instance.SettingsPath, "");
+                s = copy.World.Read();
+                File.WriteAllText(copy.Instance.SettingsPath, "device = " + FakeDevice + "\napp = " + copy.App + "\n");
+                v = copy.Show(out s);
+                Equal("That change did not go through.", v.Status.Headline, "and after a read that could not use settings.txt");
+            }
+        }
+
         // A notice that something may still be muted ends once it is picked or listed again outside the window.
         private static void WorldNotUnmutedEndsWhenPickedAgain()
         {
