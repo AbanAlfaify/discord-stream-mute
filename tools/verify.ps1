@@ -17,8 +17,8 @@
 #                                         and the run fails if it did.
 #
 # -Memory runs beside the installed watcher: the copy in the scratch folder has its own watcher mutex, locks
-# and settings.txt. It listens on the same devices as the baseline did, and its settings name DsmAudioProbe
-# (tools\AudioProbe.cs), a silent stand-in, so it never changes Discord's mute state.
+# and settings.txt. It listens on the same devices as the baseline did, and its settings name only its own
+# copy of the probe (tools\AudioProbe.cs), a silent stand-in, so it never changes Discord's mute state.
 param(
     [switch]$Unit,
     [switch]$Shots,
@@ -58,8 +58,8 @@ function Format-Mb([double]$value) {
     return $value.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture)
 }
 
-function Build-Probe([string]$folder) {
-    $probeExe = Join-Path $folder 'DsmAudioProbe.exe'
+function Build-Probe([string]$folder, [string]$name = 'DsmAudioProbe') {
+    $probeExe = Join-Path $folder "$name.exe"
     $built = & $csc /nologo /target:exe /platform:x64 "/out:$probeExe" (Join-Path $PSScriptRoot 'AudioProbe.cs') 2>&1
     if ($LASTEXITCODE -ne 0) { $built | Out-Host; throw 'DsmAudioProbe.exe did not build' }
     return $probeExe
@@ -74,12 +74,17 @@ function Test-Memory {
     Copy-Item -LiteralPath $exePath -Destination $copy
 
     # Written here so every build is measured on the same devices, whatever its built-in defaults are.
-    $lines = @($Devices | ForEach-Object { "device = $_" }) + 'app = DsmAudioProbe'
+    # Named for this run. Another test run's probe on the same device is then not this watcher's to mute.
+    # Muting a session that appears later brings pages back that the watcher had handed to Windows, and
+    # the working set stays about 2 MB higher for the rest of the run (measured: 7.6 MB alone, 10.0 MB
+    # beside a second run when both muted every DsmAudioProbe).
+    $probeName = 'DsmMemory' + [Guid]::NewGuid().ToString('N').Substring(0, 6)
+    $lines = @($Devices | ForEach-Object { "device = $_" }) + "app = $probeName"
     [IO.File]::WriteAllText((Join-Path $folder 'settings.txt'), (($lines -join "`n") + "`n"))
 
     # The probe plays silence on the default playback device. When that is one of the devices, the watcher
     # has a real session to keep muted, as the baseline had Discord's.
-    $probe = Start-Process -FilePath (Build-Probe $folder) -WindowStyle Hidden -PassThru
+    $probe = Start-Process -FilePath (Build-Probe $folder $probeName) -WindowStyle Hidden -PassThru
 
     $watcher = Start-Process -FilePath $copy -ArgumentList '--watch' -WorkingDirectory $folder -WindowStyle Hidden -PassThru
     try {
@@ -105,7 +110,7 @@ function Test-Memory {
         }
         $cpuSeconds = ($watcher.TotalProcessorTime - $cpuStart).TotalSeconds
         $modules = @($watcher.Modules | ForEach-Object { $_.ModuleName })
-        $muted = ([regex]::Matches([IO.File]::ReadAllText($log), 'Muted DsmAudioProbe')).Count
+        $muted = ([regex]::Matches([IO.File]::ReadAllText($log), "Muted $probeName")).Count
 
         # Not gated: what one pause costs. Showing the tray icon loads the shell's libraries.
         $phases = foreach ($phase in @(@('--pause', 'paused, tray icon up'), @('--resume', 'muting again after the pause'))) {

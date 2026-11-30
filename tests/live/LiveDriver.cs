@@ -247,6 +247,9 @@ namespace DiscordStreamMute.Tests
                 "after " + ui + " ms: old pid " + hung + " gone, new pid " + fresh + "; " + Status());
 
             Section("Close the window");
+            windowProcess.Refresh();
+            Console.WriteLine("The window's process, open for " + (int)(DateTime.Now - windowProcess.StartTime).TotalSeconds + " s: working set "
+                + (windowProcess.WorkingSet64 / 1048576.0).ToString("0.0") + " MB, private " + (windowProcess.PrivateMemorySize64 / 1048576.0).ToString("0.0") + " MB");
             Win.PostMessage(window.Hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
             bool exited = windowProcess.WaitForExit(5 * Second);
             List<Processes.Copy> left = Processes.Of(copy.ExePath);
