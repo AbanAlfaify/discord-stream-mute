@@ -261,7 +261,20 @@ namespace DiscordStreamMute.Tests
 
         private static void AudioFailing()
         {
-            WindowView v = Show("audio-failing");
+            FixtureWorld open = FixtureWorld.Create("audio-failing");
+            RowLedger ledger = new RowLedger();
+            Equal("On", Show(open, ledger, false).Status.Eyebrow, "the window opens while muting works");
+            WindowView failed = Show(open, ledger, false);
+            Status(failed, "Not working", "The Windows audio service is not responding.",
+                "Discord may not be muted right now. Muting starts again as soon as the service is back.", "Try again", null, "Open log");
+            TopRows(failed,
+                "StreamApps|Elgato Virtual Audio|-|",
+                "Voice chat|Discord voice chat plays here|-|",
+                "Headphones|Arctis Nova Pro Wireless|x|Unknown",
+                "Headphones|Elgato Wave:XLR|x|Unknown",
+                "Elgato Wave:XLR|Elgato Virtual Audio|x|Unknown");
+
+            WindowView v = Show("audio-failing-at-open");
             Status(v, "Not working", "The Windows audio service is not responding.",
                 "Discord may not be muted right now. Muting starts again as soon as the service is back.", "Try again", null, "Open log");
             Equal(CommandKind.ScanNow, v.Status.Primary.Command.Kind, "Try again rescans");
