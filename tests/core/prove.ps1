@@ -138,23 +138,33 @@ function Outside-State {
     # Mute state only: whether a session is playing changes whenever someone talks.
     $discord = [ordered]@{}
     $device = ''
-    foreach ($line in ((Run (Join-Path $outsideReader 'DiscordStreamMute.exe') @('--list', '--device', '*', '--app', 'Discord')) -split "`r?`n")) {
-        if ($line -match '^\[.\] (.+?)(\s{3}\(.*)?$') { $device = $Matches[1] }
+    $devices = 0
+    $listing = Run (Join-Path $outsideReader 'DiscordStreamMute.exe') @('--list', '--device', '*', '--app', 'Discord')
+    $code = $LASTEXITCODE
+    foreach ($line in ($listing -split "`r?`n")) {
+        if ($line -match '^\[.\] (.+?)(\s{3}\(.*)?$') { $device = $Matches[1]; $devices++ }
         elseif ($line -match '^\s+(\[x\] )?\s*Discord\s+pid (\d+)\s.*?(NOT muted|muted)\s*$') { $discord["$device, pid $($Matches[2])"] = $Matches[3] }
     }
-    return [pscustomobject]@{ Facts = "installed watcher pid $($running -join ','); " + ($files -join ' / '); Discord = $discord }
+    $unread = if ($code -ne 0 -or $devices -eq 0) { "the read of Discord's sessions exited $code and listed $devices devices: $(First-Line $listing)" } else { '' }
+    return [pscustomobject]@{ Facts = "installed watcher pid $($running -join ','); " + ($files -join ' / '); Discord = $discord; Unread = $unread }
 }
 
 function Describe-Outside($state) {
+    if ($state.Unread) { return $state.Facts + "; $($state.Unread)" }
     return $state.Facts + "; Discord sessions $($state.Discord.Count) [" + (($state.Discord.Keys | ForEach-Object { "$_ $($state.Discord[$_])" }) -join '; ') + ']'
 }
 
-# Discord may open or close a session of its own during a run. One that was there both times must not have changed.
-function Same-Outside($before, $after) {
-    foreach ($key in $before.Discord.Keys) {
-        if ($after.Discord.Contains($key) -and $after.Discord[$key] -ne $before.Discord[$key]) { return $false }
-    }
-    return $before.Facts -eq $after.Facts
+# What changed, or why it cannot be told, or '' when nothing did. Discord may open or close a session of its own
+# during a run, and one that was there both times must not have changed. A read that failed or listed nothing,
+# or no session that was there both times, proves nothing.
+function Outside-Change($before, $after) {
+    if ($before.Unread) { return "not checked: before, $($before.Unread)" }
+    if ($after.Unread) { return "not checked: after, $($after.Unread)" }
+    $both = @($before.Discord.Keys | Where-Object { $after.Discord.Contains($_) })
+    if ($before.Discord.Count -gt 0 -and $both.Count -eq 0) { return 'not checked: none of the Discord sessions read before was there after' }
+    $changed = @($both | Where-Object { $after.Discord[$_] -ne $before.Discord[$_] } | ForEach-Object { "Discord on $_ was $($before.Discord[$_]), is $($after.Discord[$_])" })
+    if ($before.Facts -ne $after.Facts) { $changed += 'the installed copy changed' }
+    return $changed -join '; '
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -740,7 +750,8 @@ try {
     Write-Host ''
     $outsideAfter = Outside-State
     Write-Host "After:  $(Describe-Outside $outsideAfter)"
-    Check 'the installed copy and Discord are as they were' (Same-Outside $outsideBefore $outsideAfter)
+    $change = Outside-Change $outsideBefore $outsideAfter
+    Check 'the installed copy and Discord are as they were' (-not $change) $change
 }
 finally {
     # By path, never by name: every other copy on this PC is called DiscordStreamMute.exe too.
