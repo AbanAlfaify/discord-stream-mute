@@ -47,6 +47,12 @@ namespace DiscordStreamMute
         // pass and leaves the device alone from then on, but nothing unmutes
         // it again.
         public bool WatcherBusy;
+
+        // After an unpick, or an app's removal: why the unmute that follows
+        // the save could not run, such as Windows audio not answering. Null
+        // when it ran. The change itself is saved, and what was muted may
+        // still be.
+        public string UnmuteProblem;
     }
 
     // Everything a device picker UI calls. All of it does COM and file work,
@@ -110,20 +116,24 @@ namespace DiscordStreamMute
             return picked ? Pick(instance, text) : Unpick(instance, text);
         }
 
+        // The rows are listed before the save, as an unpick lists them: when
+        // Windows audio does not answer, the pick is not saved and the call
+        // fails. A pick that was saved never fails.
         private static PickResult Pick(Instance instance, string text)
         {
             PickResult result = new PickResult();
-            Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
+            SettingsFile.Update(instance, delegate(Settings settings)
             {
                 result.CoveredBy = settings.Devices.FindAll(delegate(string entry) { return Covers(entry, text); });
-                result.Outcome = PickOutcome.AlreadyPicked;
-                if (result.CoveredBy.Count > 0) return;
-                settings.Devices.Add(text);
-                result.Outcome = PickOutcome.Picked;
-                result.Entries.Add(text);
-                result.CoveredBy.Add(text);
+                result.Outcome = result.CoveredBy.Count > 0 ? PickOutcome.AlreadyPicked : PickOutcome.Picked;
+                if (result.Outcome == PickOutcome.Picked)
+                {
+                    settings.Devices.Add(text);
+                    result.Entries.Add(text);
+                    result.CoveredBy.Add(text);
+                }
+                result.Devices = List(settings).FindAll(delegate(DeviceInfo row) { return Audio.Matches(text, row.Name); });
             });
-            result.Devices = List(saved).FindAll(delegate(DeviceInfo row) { return Audio.Matches(text, row.Name); });
             return result;
         }
 
@@ -133,7 +143,8 @@ namespace DiscordStreamMute
         // for the unmute: a pass that began on the old settings has finished
         // by then, and every later one reads the new file. A pass that is
         // still running after UnpickWaitMs is not waited for any longer, and
-        // the result says so.
+        // the result says so. Nothing after the save throws: the unpick went
+        // through, and an unmute that could not run is in UnmuteProblem.
         private static PickResult Unpick(Instance instance, string text)
         {
             PickResult result = new PickResult();
@@ -191,6 +202,7 @@ namespace DiscordStreamMute
                     if (s.Changed) result.Unmuted.Add(s);
                 }
             }
+            catch (Exception ex) { result.UnmuteProblem = ex.Message; }
             finally
             {
                 if (locked) instance.PassLock.Exit();
@@ -218,7 +230,8 @@ namespace DiscordStreamMute
         // ".exe", or a pattern. Removing one unmutes, once and on the picked
         // devices, the apps that no remaining entry picks, and waits for the
         // watcher only when there is such an app to unmute, the way an unpick
-        // does. The result uses Picked, AlreadyPicked, Unpicked and NotPicked.
+        // does. As there, nothing after the save throws. The result uses
+        // Picked, AlreadyPicked, Unpicked and NotPicked.
         public static PickResult SetPicked(Instance instance, string name, bool picked)
         {
             string app = (name ?? "").Trim();
@@ -241,7 +254,15 @@ namespace DiscordStreamMute
                 }
                 if (result.Outcome == PickOutcome.Picked || result.Outcome == PickOutcome.Unpicked) result.Entries.Add(app);
             });
-            if (result.Outcome != PickOutcome.Unpicked || MutedAndDropped(saved, app).Count == 0) return result;
+            if (result.Outcome != PickOutcome.Unpicked) return result;
+            try { Unmute(instance, saved, app, result); }
+            catch (Exception ex) { result.UnmuteProblem = ex.Message; }
+            return result;
+        }
+
+        private static void Unmute(Instance instance, Settings saved, string app, PickResult result)
+        {
+            if (MutedAndDropped(saved, app).Count == 0) return;
 
             bool locked = instance.PassLock.Enter(DevicePicker.UnpickWaitMs);
             try
@@ -254,7 +275,7 @@ namespace DiscordStreamMute
                 Settings only = new Settings();
                 only.Devices = now.Devices;
                 only.Apps = MutedAndDropped(now, app);
-                if (only.Apps.Count == 0) return result;
+                if (only.Apps.Count == 0) return;
                 result.WatcherBusy = !locked;
                 foreach (SessionInfo s in Audio.Scan(only, Audio.ActionUnmute))
                 {
@@ -265,7 +286,6 @@ namespace DiscordStreamMute
             {
                 if (locked) instance.PassLock.Exit();
             }
-            return result;
         }
 
         // The process names that are muted on a picked device, that the

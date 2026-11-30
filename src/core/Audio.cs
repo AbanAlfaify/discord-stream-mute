@@ -206,8 +206,13 @@ namespace DiscordStreamMute
             Release(registration.Manager);
         }
 
+        // Set by the test build only: called before every walk over the
+        // playback devices, and may throw to make Windows audio fail there.
+        internal static Action WalkHook = null;
+
         private static void ForEachRenderDevice(DeviceVisitor visit)
         {
+            if (WalkHook != null) WalkHook();
             IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorComObject());
             IMMDeviceCollection devices = null;
             try

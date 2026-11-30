@@ -50,6 +50,9 @@ namespace DiscordStreamMute.Tests
             Test("closing runs a command clicked during a Read", PumpCloseRunsQueued);
             Test("closing waits for a running command and the ones behind it", PumpCloseWaitsForRunningCommand);
             Test("a double click on a status button runs once", PumpDropsDoubleClick);
+            Test("LiveWorld: a tick while Windows audio fails", WorldPickWhileAudioFails);
+            Test("LiveWorld: an app removal while Windows audio fails after the save", WorldRemoveAppWhileAudioFails);
+            Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
 
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "All " + checks + " checks passed." : failures + " of " + checks + " checks failed.");
@@ -340,6 +343,23 @@ namespace DiscordStreamMute.Tests
             busyApp.Model.CommandProblem.App = "obs64";
             Status(Show(busyApp, new RowLedger(), false), "Check this", "obs64 is removed.",
                 "Discord Stream Mute was busy and may have muted obs64 once more. If you cannot hear it, unmute it in the volume mixer.",
+                null, "Pause muting", null);
+
+            FixtureWorld notUnmuted = FixtureWorld.Create("on");
+            notUnmuted.Model.CommandProblem = new CommandProblem();
+            notUnmuted.Model.CommandProblem.Kind = CommandProblemKind.NotUnmuted;
+            notUnmuted.Model.CommandProblem.Device = FixtureWorld.WaveXlr;
+            Status(Show(notUnmuted, new RowLedger(), false), "Check this", "Elgato Wave:XLR is unpicked.",
+                "Windows audio did not answer, so Discord may still be muted there. If you cannot hear it once audio is back, unmute Discord in the volume mixer.",
+                null, "Pause muting", null);
+
+            FixtureWorld notUnmutedApp = FixtureWorld.Create("several-apps");
+            notUnmutedApp.Model.Apps.Remove("obs64");
+            notUnmutedApp.Model.CommandProblem = new CommandProblem();
+            notUnmutedApp.Model.CommandProblem.Kind = CommandProblemKind.NotUnmuted;
+            notUnmutedApp.Model.CommandProblem.App = "obs64";
+            Status(Show(notUnmutedApp, new RowLedger(), false), "Check this", "obs64 is removed.",
+                "Windows audio did not answer, so obs64 may still be muted. If you cannot hear it once audio is back, unmute it in the volume mixer.",
                 null, "Pause muting", null);
 
             FixtureWorld failed = FixtureWorld.Create("on");

@@ -1,0 +1,163 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace DiscordStreamMute.Tests
+{
+    // LiveWorld, the window's real world, over a scratch copy in %TEMP%: its
+    // own settings.txt, locks and watcher names, a Startup and a Start menu
+    // folder inside the copy, and a registry key that is never created.
+    // Windows audio is only read. The settings name an app no process is
+    // called, so nothing is ever muted or unmuted. Audio.WalkHook makes
+    // Windows audio fail when a test says so. Nothing here opens a window.
+    internal static partial class PresenterTests
+    {
+        private const string FakeDevice = "DsmWorld Fake Headset (Nowhere)";
+
+        private sealed class ScratchCopy : IDisposable
+        {
+            public readonly string Dir;
+            public readonly Instance Instance;
+            public readonly string App;
+            public readonly LiveWorld World;
+            public readonly RowLedger Ledger = new RowLedger();
+
+            // Lines of settings.txt, where "app = {app}" names this copy's app. No lines, no file.
+            public ScratchCopy(params string[] lines)
+            {
+                string tag = Guid.NewGuid().ToString("N").Substring(0, 8);
+                Dir = Path.Combine(Path.GetTempPath(), "DiscordStreamMute.unit." + tag);
+                Directory.CreateDirectory(Dir);
+                App = "DsmWorld" + tag;
+                // Not called DiscordStreamMute.exe, so no lookup by process name finds any other copy's processes.
+                Instance = new Instance(Path.Combine(Dir, "DsmWorldTest.exe"), Path.Combine(Dir, "Startup"), Path.Combine(Dir, "Programs"),
+                    "Software\\DiscordStreamMute.Tests\\unit." + tag + "\\StartupFolder");
+                if (lines.Length > 0) Write(lines);
+                World = new LiveWorld(Instance);
+            }
+
+            public void Write(params string[] lines)
+            {
+                List<string> text = new List<string>();
+                foreach (string line in lines) text.Add(line.Replace("{app}", App));
+                File.WriteAllText(Instance.SettingsPath, string.Join("\n", text.ToArray()) + "\n");
+            }
+
+            // The device and app lines of settings.txt, or "no file".
+            public string Saved()
+            {
+                if (!File.Exists(Instance.SettingsPath)) return "no file";
+                List<string> lines = new List<string>();
+                foreach (string line in File.ReadAllLines(Instance.SettingsPath))
+                {
+                    if (line.StartsWith("device = ") || line.StartsWith("app = ")) lines.Add(line);
+                }
+                return string.Join(" / ", lines.ToArray());
+            }
+
+            // Read and observed by the window's ledger. No watcher runs from the copy, so by default
+            // the snapshot is shown as a window beside a muting watcher shows it.
+            public WindowView Show(out Snapshot s, bool asIfMuting = true)
+            {
+                s = World.Read();
+                if (asIfMuting && s.Watcher == WatcherStatus.NotRunning) s.Watcher = WatcherStatus.Muting;
+                Ledger.Observe(s, DateTime.UtcNow);
+                return Presenter.Present(s, Ledger);
+            }
+
+            public void Dispose()
+            {
+                Audio.WalkHook = null;
+                try { Directory.Delete(Dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        // Windows audio stops answering while `failing` says so.
+        private static void FailAudio(Func<bool> failing)
+        {
+            Audio.WalkHook = delegate
+            {
+                if (failing()) throw new COMException("The audio service did not answer (forced by the test).", unchecked((int)0x8889000A));
+            };
+        }
+
+        // An active playback device of this PC that is not Voice chat, or null.
+        private static string AnyDevice()
+        {
+            foreach (KeyValuePair<string, string> device in Audio.ActiveDevices())
+            {
+                if (!DevicePicker.IsVoiceChat(device.Value)) return device.Value;
+            }
+            return null;
+        }
+
+        private static bool Failed(Snapshot s)
+        {
+            return s.CommandProblem != null && s.CommandProblem.Kind == CommandProblemKind.Failed;
+        }
+
+        private static string Problem(Snapshot s)
+        {
+            return s.CommandProblem == null ? "none" : s.CommandProblem.Kind + " \"" + s.CommandProblem.Message + "\"";
+        }
+
+        private static void WorldPickWhileAudioFails()
+        {
+            using (ScratchCopy copy = new ScratchCopy("app = {app}"))
+            {
+                copy.World.Read();
+                FailAudio(delegate { return true; });
+                copy.World.Do(Command.Pick(FakeDevice));
+                Snapshot s = copy.World.Read();
+                bool saved = copy.Saved().Contains("device = " + FakeDevice);
+                True(!(saved && Failed(s)), "a tick that was saved is not called failed: settings.txt " + copy.Saved() + ", problem " + Problem(s));
+                True(!saved && Failed(s), "while Windows audio fails a tick is not saved, and the window says it did not go through: settings.txt " + copy.Saved() + ", problem " + Problem(s));
+            }
+        }
+
+        private static void WorldRemoveAppWhileAudioFails()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}", "app = {app}B"))
+            {
+                copy.World.Read();
+                // From the moment the removal is saved.
+                FailAudio(delegate { return !copy.Saved().Contains("app = " + copy.App + "B"); });
+                copy.World.Do(Command.App(copy.App + "B", false));
+                Snapshot s = copy.World.Read();
+                Equal("device = " + FakeDevice + " / app = " + copy.App, copy.Saved(), "the removal is saved");
+                True(!Failed(s), "a saved removal is not called failed: " + Problem(s));
+                Audio.WalkHook = null;
+                WindowView v = copy.Show(out s);
+                True(v.Status.Headline != "That change did not go through.", "once audio is back the window does not say the removal did not go through: " + v.Status.Headline + " " + v.Status.Sub);
+            }
+        }
+
+        private static void WorldUnpickWhileAudioFails()
+        {
+            string device = AnyDevice();
+            if (device == null)
+            {
+                Console.WriteLine("      skipped: this PC has no active playback device");
+                return;
+            }
+            using (ScratchCopy copy = new ScratchCopy("device = " + device, "app = {app}"))
+            {
+                Snapshot s;
+                copy.Show(out s);
+                // The unpick lists the devices first, then saves, then unmutes: audio fails from the save on.
+                FailAudio(delegate { return !copy.Saved().Contains("device = " + device); });
+                copy.World.Do(Command.Unpick(device));
+                s = copy.World.Read();
+                Equal("app = " + copy.App, copy.Saved(), "the unpick is saved");
+                True(!Failed(s), "a saved unpick is not called failed: " + Problem(s));
+                Audio.WalkHook = null;
+                WindowView v = copy.Show(out s);
+                True(v.Status.Headline.EndsWith(" is unpicked."), "once audio is back the window says the device is unpicked: " + v.Status.Headline);
+                Equal("Windows audio did not answer, so Discord may still be muted there. If you cannot hear it once audio is back, unmute Discord in the volume mixer.",
+                    v.Status.Sub, "and that Discord may still be muted there");
+            }
+        }
+    }
+}

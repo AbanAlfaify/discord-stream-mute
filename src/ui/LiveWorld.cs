@@ -208,14 +208,19 @@ namespace DiscordStreamMute
         // already, or unpicking what is not, is done too.
         private static CommandProblem ProblemOf(PickResult result)
         {
-            if (result.Outcome != PickOutcome.StillCovered && !result.WatcherBusy) return null;
             CommandProblem found = new CommandProblem();
             if (result.Outcome == PickOutcome.StillCovered)
             {
                 found.Kind = CommandProblemKind.StillCovered;
                 found.Patterns = new List<string>(result.CoveredBy);
             }
-            else found.Kind = CommandProblemKind.WatcherBusy;
+            else if (result.UnmuteProblem != null)
+            {
+                found.Kind = CommandProblemKind.NotUnmuted;
+                found.Message = result.UnmuteProblem;
+            }
+            else if (result.WatcherBusy) found.Kind = CommandProblemKind.WatcherBusy;
+            else return null;
             return found;
         }
 

@@ -100,7 +100,11 @@ namespace DiscordStreamMute
         StillCovered,
 
         // An unpick, or an app's removal, met a busy watcher, which may mute once more.
-        WatcherBusy
+        WatcherBusy,
+
+        // An unpick, or an app's removal, was saved, and the unmute after it
+        // could not run. Message says why.
+        NotUnmuted
     }
 
     // Why the last command did not do what was asked. The presenter writes the
