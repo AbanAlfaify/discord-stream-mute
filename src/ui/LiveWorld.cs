@@ -187,8 +187,15 @@ namespace DiscordStreamMute
             else
             {
                 // Whether these are connected is not known. Connected makes
-                // the row read "Unknown" and not "Not connected".
-                foreach (string saved in settings.Devices) rows.Add(RowWithoutAudio(saved, true, DevicePicker.IsVoiceChat(saved)));
+                // the row read "Unknown" and not "Not connected". A pattern
+                // gets no row: its key is not the key of a device it covers,
+                // so once audio answers it would stay beside that device's
+                // row as one that is not connected.
+                foreach (string saved in settings.Devices)
+                {
+                    if (saved.IndexOf('*') >= 0 || saved.IndexOf('?') >= 0) continue;
+                    rows.Add(RowWithoutAudio(saved, true, DevicePicker.IsVoiceChat(saved)));
+                }
             }
             return rows;
         }

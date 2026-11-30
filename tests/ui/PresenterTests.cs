@@ -55,6 +55,7 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
             Test("LiveWorld: a failed tick is not shown once settings.txt is fixed", WorldFailedPickOutlivesItsCause);
             Test("LiveWorld: a refused pause is not shown once the watcher is paused", WorldFailedPauseOutlivesItsCause);
+            Test("LiveWorld: a saved wildcard when audio fails on the first read", WorldWildcardWhileAudioFailsAtOpen);
             Test("LiveWorld: Try again on a watcher it cannot end", WorldWatcherThatCannotBeEnded);
 
             Console.WriteLine();

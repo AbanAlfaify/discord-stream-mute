@@ -200,6 +200,34 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        private static void WorldWildcardWhileAudioFailsAtOpen()
+        {
+            string device = AnyDevice();
+            if (device == null)
+            {
+                Console.WriteLine("      skipped: this PC has no active playback device");
+                return;
+            }
+            string pattern = device.Substring(0, device.Length - 1) + "*";
+            using (ScratchCopy copy = new ScratchCopy("device = " + pattern, "app = {app}"))
+            {
+                bool failing = true;
+                FailAudio(delegate { return failing; });
+                Snapshot s;
+                copy.Show(out s);
+                True(s.AudioProblem != null, "the first read fails");
+                failing = false;
+                WindowView v = copy.Show(out s);
+                List<string> away = new List<string>();
+                foreach (RowView row in v.AllRows)
+                {
+                    if (row.Checked && row.State == RowState.NotConnected) away.Add(row.Name);
+                }
+                Equal("", string.Join(", ", away.ToArray()), "no ticked row is left Not connected once audio answers, for the pattern " + pattern);
+                Equal("Nothing needs your attention.", v.Status.Sub, "the status counts no device as away");
+            }
+        }
+
         private static void WorldWatcherThatCannotBeEnded()
         {
             using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
