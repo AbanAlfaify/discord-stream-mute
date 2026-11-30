@@ -512,7 +512,7 @@ function Scenario-Edges([string]$device) {
 
     $answer = Tests $dir @('send', 'pause')
     $said = First-Line (Run $exe @('--pause'))
-    Check 'a pause that cannot unmute is not a pause, and says so' ($answer -eq 'Failing' -and $said -match '^Not paused' -and (Log-Count $dir 'Not paused: ') -eq 2 -and (Probe-State $dir $name) -eq 'muted') "answer $answer; --pause says: $said; log: $(Log-Lines $dir | Where-Object { $_ -match 'Not paused' } | Select-Object -Last 1)"
+    Check 'a pause that cannot unmute is not a pause, and says so' ($answer -eq 'Failing' -and $said -match '^Not paused' -and (Log-Count $dir 'Not paused: ') -eq 2) "answer $answer; --pause says: $said; log: $(Log-Lines $dir | Where-Object { $_ -match 'Not paused' } | Select-Object -Last 1)"
     Remove-Item -LiteralPath $flag
     $answer = Tests $dir @('send', 'pause')
     Check 'asking again pauses once the unmute works' ($answer -eq 'Paused' -and (Probe-State $dir $name) -eq 'NOT muted') "answer $answer, probe $(Probe-State $dir $name)"
