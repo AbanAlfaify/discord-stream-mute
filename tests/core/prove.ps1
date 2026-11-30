@@ -107,6 +107,15 @@ function Probe-State([string]$copyDir, [string]$app = 'DsmAudioProbe') {
     return 'muted'
 }
 
+# The process id of every audio session on the device, once for each session, by a copy's --list.
+function Sessions-On([string]$copyDir, [string]$device) {
+    $on = $false
+    foreach ($line in ((Run (Join-Path $copyDir 'DiscordStreamMute.exe') @('--list')) -split "`r?`n")) {
+        if ($line -match '^\[.\] (.+?)(\s{3}\(.*)?$') { $on = $Matches[1] -eq $device }
+        elseif ($on -and $line -match '\spid (\d+)\s') { [int]$Matches[1] }
+    }
+}
+
 # pid -> 'muted' or 'NOT muted', for every session of the app.
 function App-States([string]$copyDir, [string]$app) {
     $states = @{}
@@ -620,21 +629,27 @@ function Scenario-Edges([string]$device) {
 
     # A session that opens while passes fail: the pass for it and its two follow-ups fail within a second.
     New-Item -ItemType File -Path $flag | Out-Null
+    $sessionsBefore = @(Sessions-On $dir $device)
     $before = (Log-Lines $dir).Count
     $second = Start-Probe $name
+    Start-Sleep -Milliseconds 2000
+    $sessionsAfter = @(Sessions-On $dir $device)
     $ms = Wait-Until { (Log-Count $dir 'Not working: ') -gt 0 } 25000 20
     $since = @(Log-Lines $dir | Select-Object -Skip $before)
     $passes = @($since | Where-Object { $_ -match 'Pass \[' })
     $notWorking = $since | Where-Object { $_ -match 'Not working: ' } | Select-Object -First 1
     # From the pass for the probe's session: one an app's session event started before it is not one of its burst.
-    # Another app's session event inside the burst adds passes of its own, and then this proves nothing.
+    # Windows may tell of the probe's session twice, a few milliseconds apart. Another app's session that opened on
+    # the device in the burst adds passes of its own, and then this proves nothing.
     $events = @($passes | Where-Object { $_ -match 'Pass \[session event\]' -and (Log-Time $_) -ge $second.StartTime })
     $start = if ($events) { Log-Time $events[0] } else { $null }
     $burst = if ($start) { @($passes | Where-Object { $at = ((Log-Time $_) - $start).TotalMilliseconds; $at -ge 0 -and $at -lt 1500 }).Count } else { 0 }
-    $others = if ($start) { @($events | Select-Object -Skip 1 | Where-Object { ((Log-Time $_) - $start).TotalMilliseconds -lt 1500 }) } else { @() }
+    $others = New-Object System.Collections.Generic.List[int]
+    foreach ($id in $sessionsAfter) { if ($id -ne $second.Id) { $others.Add($id) } }
+    foreach ($id in $sessionsBefore) { $others.Remove($id) | Out-Null }
     $took = if ($notWorking -and $start) { [int]((Log-Time $notWorking) - $start).TotalMilliseconds } else { -1 }
     $said = if (-not $start) { "not checked: no pass for a session event after the probe started; $($passes.Count) passes" }
-        elseif ($others.Count -gt 0) { "not checked: another app's session event started a pass inside the burst: $($others[0])" }
+        elseif ($others.Count -gt 0) { "not checked: another app opened audio on the device in the burst, pid $($others -join ', pid ')" }
         else { "$burst failed passes in the 1.5 s from the probe's session event; not working $took ms after it: $notWorking" }
     Check 'three failed passes within a second do not make it not working: that takes about 9 s of failing' ($start -and $others.Count -eq 0 -and $burst -ge 3 -and $took -ge 9000 -and $took -lt 17000) $said
 
