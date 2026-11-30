@@ -206,7 +206,9 @@ namespace DiscordStreamMute
                     if (!Audio.MatchesAny(now.Devices, device.Name)) ids.Add(device.Id);
                 }
                 if (ids.Count == 0) return result;
-                foreach (SessionInfo s in Audio.UnmuteOn(ids, now.Apps))
+                // The apps of both: an app removed since the save may have
+                // been muted there by the pass this waited for.
+                foreach (SessionInfo s in Audio.UnmuteOn(ids, Union(saved.Apps, now.Apps)))
                 {
                     if (s.Changed) result.Unmuted.Add(s);
                 }
@@ -229,6 +231,17 @@ namespace DiscordStreamMute
         private static bool HasWildcard(string text)
         {
             return text.IndexOf('*') >= 0 || text.IndexOf('?') >= 0;
+        }
+
+        // Every entry of either list once, in their order.
+        internal static List<string> Union(List<string> first, List<string> second)
+        {
+            List<string> both = new List<string>(first);
+            foreach (string entry in second)
+            {
+                if (!both.Exists(delegate(string had) { return string.Equals(had, entry, StringComparison.OrdinalIgnoreCase); })) both.Add(entry);
+            }
+            return both;
         }
     }
 
@@ -282,13 +295,15 @@ namespace DiscordStreamMute
             try
             {
                 // Read again: another command may have added an entry since
-                // the save, and what it picks must stay muted.
+                // the save, and what it picks must stay muted. The devices of
+                // both: one unpicked since the save may have had the app muted
+                // by the pass this waited for.
                 Settings now;
                 string problem;
                 if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
                 Settings only = new Settings();
-                only.Devices = now.Devices;
-                only.Apps = MutedAndDropped(now, app);
+                only.Devices = DevicePicker.Union(saved.Devices, now.Devices);
+                only.Apps = MutedAndDropped(only.Devices, now.Apps, app);
                 if (only.Apps.Count == 0) return;
                 foreach (SessionInfo s in Audio.Scan(only, Audio.ActionUnmute))
                 {
@@ -301,19 +316,19 @@ namespace DiscordStreamMute
             }
         }
 
-        // The process names with a muted session on a picked device that the
-        // removed entry picked and no remaining entry picks. Decided per
+        // The process names with a muted session on one of these devices that
+        // the removed entry picked and no remaining entry picks. Decided per
         // process and not per entry: with "Discord" and "Discord*" both
         // saved, removing the pattern leaves Discord picked.
-        private static List<string> MutedAndDropped(Settings remaining, string removed)
+        private static List<string> MutedAndDropped(List<string> devices, List<string> remainingApps, string removed)
         {
             Settings was = new Settings();
-            was.Devices = remaining.Devices;
+            was.Devices = devices;
             was.Apps.Add(removed);
             List<string> names = new List<string>();
             foreach (SessionInfo s in Audio.Scan(was, Audio.ActionReport))
             {
-                if (s.TargetDevice && s.TargetApp && s.Muted && !Audio.MatchesAny(remaining.Apps, s.App) && !names.Contains(s.App)) names.Add(s.App);
+                if (s.TargetDevice && s.TargetApp && s.Muted && !Audio.MatchesAny(remainingApps, s.App) && !names.Contains(s.App)) names.Add(s.App);
             }
             return names;
         }

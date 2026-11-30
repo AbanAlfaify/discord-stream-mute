@@ -639,6 +639,31 @@ function Scenario-Edges([string]$device) {
     Check 'removing an app waits for a pass on the old settings also for a session that opens after the save, then unmutes it' ($saved -ge 0 -and $out -match "unmuted $name" -and $state -eq 'NOT muted') (($out -replace "`r?`n", ' / ') + "; saved $saved ms into the removal, then the probe started; probe $state once the pass is over")
     $probe.Kill()
 
+    # A device's unpick from a terminal and the app's removal from the window both land during one pass that
+    # began on the settings before either. That pass mutes the app on the device after both are saved, and
+    # whichever of the two unmutes last must still unmute it, in either order of the saves.
+    foreach ($first in 'removal', 'unpick') {
+        $both = New-Copy "edge-both-$first" @("device = $device", "app = $name", 'app = NoSuchApp')
+        $bothFile = Join-Path $both 'settings.txt'
+        $probe = Start-Probe $name
+        Wait-Until { (Probe-State $both $name) -eq 'NOT muted' } 3000 | Out-Null
+        $pass = Start-Process -FilePath (Join-Path $both 'DsmCoreTests.exe') -ArgumentList 'stale-pass 3000' -WindowStyle Hidden -PassThru
+        Start-Sleep -Milliseconds 500
+        $removal = @{ FilePath = (Join-Path $both 'DsmCoreTests.exe'); ArgumentList = "app remove $name"; RedirectStandardOutput = (Join-Path $both 'removal.txt'); WindowStyle = 'Hidden'; PassThru = $true }
+        $unpick = @{ FilePath = (Join-Path $both 'DiscordStreamMute.exe'); ArgumentList = "--remove-device `"$device`""; RedirectStandardOutput = (Join-Path $both 'unpick.txt'); WindowStyle = 'Hidden'; PassThru = $true }
+        $earlier, $later = if ($first -eq 'removal') { $removal, $unpick } else { $unpick, $removal }
+        $one = Start-Process @earlier
+        Wait-Until { try { $text = [IO.File]::ReadAllText($bothFile); ($first -eq 'removal' -and $text -notmatch "(?m)^app = $name\s*$") -or ($first -eq 'unpick' -and $text -notmatch '(?m)^device = ') } catch { $false } } 3000 10 | Out-Null
+        $two = Start-Process @later
+        $one.WaitForExit(20000) | Out-Null; $two.WaitForExit(20000) | Out-Null; $pass.WaitForExit(5000) | Out-Null
+        $state = Probe-State $both $name
+        $removalSaid = ([IO.File]::ReadAllText((Join-Path $both 'removal.txt'))).Trim() -replace "`r?`n", ' / '
+        $unpickSaid = (([IO.File]::ReadAllText((Join-Path $both 'unpick.txt'))).Trim() -split "`r?`n" | Select-Object -First 3) -join ' / '
+        $said = "removal: $removalSaid; unpick: $unpickSaid"
+        Check "an app's removal and a device's unpick saved during one pass on the old settings, the $first first, leave the app unmuted" ($state -eq 'NOT muted') "probe $state once the pass is over; $said"
+        $probe.Kill()
+    }
+
     $idle = New-Copy 'edge-apps-idle' @('device = Made Up Headset', "app = $name", 'app = NoSuchApp')
     $holder = Start-Process -FilePath (Join-Path $idle 'DsmCoreTests.exe') -ArgumentList 'hold-pass 20000' -WindowStyle Hidden -PassThru
     Start-Sleep -Milliseconds 700
