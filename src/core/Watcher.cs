@@ -28,11 +28,12 @@ namespace DiscordStreamMute
         // watcher's unmute. Measured with two to four opening at once: 99 of
         // 186 sessions were muted again once, 35 to 213 ms after the unmute,
         // and none twice. So for this long after its first unmute of a
-        // session, a pass that finds the session muted unmutes it again, up
-        // to MaxUnmutes unmutes in all: one more than was ever needed. The
-        // follow-ups after an unmute run at 250 and 1250 ms, inside it.
+        // session, a pass that finds the session muted unmutes it once more.
+        // Each unmute more is a turn more when another copy's watcher mutes
+        // there. The follow-ups after an unmute run at 250 and 1250 ms,
+        // inside it.
         private const int SettleMs = 2000;
-        private const int MaxUnmutes = 3;
+        private const int MaxUnmutes = 2;
 
         // Not working takes both: this many failed passes in a row, and this
         // long since the first of them. One or two passes fail when a device

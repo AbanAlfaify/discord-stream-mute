@@ -206,7 +206,7 @@ watcher unmutes Discord there, paused or not, for as long as it runs. It
 unmutes each Discord session there as the device is let go or as the session
 opens. When two Discord sessions open together, Windows can mute one of them
 again right after that, so for 2 seconds after its first unmute of a session
-the watcher unmutes it again if it finds it muted, at most twice more. Later
+the watcher unmutes it once more if it finds it muted. Later
 it tries again only when Windows did not apply the unmute. After that it
 leaves the session alone, so a mute set there later, by hand in the volume
 mixer, by `--once` or by another copy's watcher, stands until that Discord
