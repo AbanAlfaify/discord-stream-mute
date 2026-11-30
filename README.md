@@ -35,10 +35,10 @@ This tool applies the mute automatically.
 
 The watcher is the only part that runs all the time. Measured with
 `.\tools\verify.ps1 -Memory`, idle and muting on three devices, it holds
-13.6 MB of private memory and 7.6 MB of working set. The working set rises to
+13.6 MB of private memory and 7.8 MB of working set. The working set rises to
 about 10 MB once it has had new audio sessions to mute. Task Manager's
 Memory column shows a smaller number, the private working set, which leaves
-out the pages the watcher shares with other programs. The 7.6 MB is its
+out the pages the watcher shares with other programs. The 7.8 MB is its
 Working set (memory) column, which can be added on the Details tab. The
 window is a second process of the same exe. Open and left alone it holds
 49 MB of working set, and nothing after you close it.

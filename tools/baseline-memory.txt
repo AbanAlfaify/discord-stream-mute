@@ -2,18 +2,18 @@
 # State: idle and muting on the devices below, with the exe run from a scratch folder.
 # The gate for a later build: median private MB within 0.5 of this commit's, built again and run beside it.
 # The numbers below are this commit's alone, for reading, and the gate when it cannot be built.
-commit: e8772f8
-exe_sha256_prefix: C104117B3259
-measured: 2026-11-30 02:17
+commit: 2725002
+exe_sha256_prefix: 81D9EFF6BDD2
+measured: 2026-11-30 16:53
 warmup_seconds: 60
 interval_seconds: 5
 samples: 37
 devices_listening: 3
-cpu_seconds_over_window: 0.41
-modules_loaded: 42
-working_set_mb_min: 7.58
-working_set_mb_median: 7.91
-working_set_mb_max: 7.91
-private_mb_min: 13.52
-private_mb_median: 13.58
-private_mb_max: 13.71
+cpu_seconds_over_window: 0.36
+modules_loaded: 43
+working_set_mb_min: 7.22
+working_set_mb_median: 7.83
+working_set_mb_max: 7.85
+private_mb_min: 13.54
+private_mb_median: 13.62
+private_mb_max: 13.73

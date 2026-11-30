@@ -107,9 +107,11 @@ function Start-MemoryCopy([string]$exePath) {
         WorkingSet = (New-Object System.Collections.Generic.List[double]); Private = (New-Object System.Collections.Generic.List[double]) }
 }
 
-function Stop-MemoryCopy($run) {
+# The build under test stops its own watcher. Another build's watcher is ended as the process this started: the
+# --stop of an old build may end every process called DiscordStreamMute, the installed watcher among them.
+function Stop-MemoryCopy($run, [bool]$tested) {
     if ($run.Watcher) {
-        if (-not $run.Watcher.HasExited) { & $run.Copy --stop | Out-Null }
+        if ($tested -and -not $run.Watcher.HasExited) { & $run.Copy --stop | Out-Null }
         if (-not $run.Watcher.WaitForExit(3000)) { $run.Watcher.Kill(); $run.Watcher.WaitForExit(3000) | Out-Null }
     }
     if (-not $run.Probe.HasExited) { $run.Probe.Kill(); $run.Probe.WaitForExit(3000) | Out-Null }
@@ -119,12 +121,16 @@ function Stop-MemoryCopy($run) {
 # The exe of the commit the baseline was recorded from, built again in a scratch folder, or $null when it
 # cannot be. Other apps' audio sessions make every watcher run more passes and hold more memory (measured:
 # 0.5 to 0.7 MB more private memory for two builds alike), so the build under test is gated against this one
-# run beside it, which sees the same audio activity.
+# run beside it, which sees the same audio activity. Only a commit whose every copy has a watcher of its own:
+# an older one's watcher takes the installed watcher's lock, and its --stop ends every copy on the PC.
 function Build-Baseline([string]$commit) {
+    $repo = Join-Path $PSScriptRoot '..'
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N'))
     $zip = "$folder.zip"
     try {
-        git -C (Join-Path $PSScriptRoot '..') archive --format=zip -o $zip $commit 2>&1 | Out-Null
+        $instance = (git -C $repo show "${commit}:src/core/Instance.cs" 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0 -or $instance -notmatch 'WatcherMutex = name \+ "\.Watcher" \+ Scope;') { return $null }
+        git -C $repo archive --format=zip -o $zip $commit 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { return $null }
         # Not Expand-Archive: a Windows PowerShell started from PowerShell 7 loads 7's copy of it, which fails.
         Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -194,7 +200,7 @@ function Test-Memory {
         $modulesAfterPause = @($watcher.Modules | ForEach-Object { $_.ModuleName })
     }
     finally {
-        foreach ($run in $runs) { Stop-MemoryCopy $run }
+        foreach ($run in $runs) { Stop-MemoryCopy $run ($run -eq $tested) }
         if ($beside) { Remove-Item -LiteralPath $beside.Folder -Recurse -Force -ErrorAction SilentlyContinue }
         Remove-StaleTrayEntries | Out-Null
     }
@@ -255,7 +261,7 @@ function Test-Memory {
         }
         else {
             $privateDelta = $private - [double]::Parse($base['private_mb_median'], $inv)
-            Write-Host "The baseline's commit $($base['commit']) could not be built again, so this is against its recorded numbers, which other apps' audio sessions during this run can move."
+            Write-Host "The baseline's commit $($base['commit']) could not be built again, or its watcher would not be a copy's own, so this is against its recorded numbers, which other apps' audio sessions during this run can move."
             Write-Host ("Against the baseline: private median {0:+0.00;-0.00} MB (gate 0.5), working set median {1:+0.00;-0.00} MB (not gated)." -f $privateDelta, $wsDelta)
         }
         if ($privateDelta -gt 0.5) { Fail "median private memory grew $($privateDelta.ToString('0.00')) MB over the baseline" }
