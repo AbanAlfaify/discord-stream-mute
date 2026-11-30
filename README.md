@@ -31,23 +31,26 @@ This tool applies the mute automatically.
 
 The watcher is the only part that runs all the time. Measured with
 `.\tools\verify.ps1 -Memory`, idle and muting on three devices, it holds
-13.6 MB of private memory and 7.6 MB of working set, the number Task Manager
-shows. The working set rises to about 10 MB once it has had new audio sessions
-to mute. The window is a second process of the same exe. Open and left alone
-it holds 49 MB of working set, and nothing after you close it.
+13.6 MB of private memory and 7.6 MB of working set. The working set rises to
+about 10 MB once it has had new audio sessions to mute. Task Manager's
+Memory column shows a smaller number, the private working set, which leaves
+out the pages the watcher shares with other programs. The 7.6 MB is its
+Working set (memory) column, which can be added on the Details tab. The
+window is a second process of the same exe. Open and left alone it holds
+49 MB of working set, and nothing after you close it.
 
 ## The window
 
-The top of the window states one of five things, each with one sentence and,
-where there is something to do, one button.
+The top of the window states one of five things, in a headline and a
+sentence under it, with the buttons that apply.
 
-| Status | Meaning | Button |
+| Status | Meaning | Buttons |
 |---|---|---|
 | On | Discord stays muted on the picked devices that are connected. | Pause muting |
 | Not set up | No device is picked yet. | |
 | Paused | You paused muting. Discord is not muted anywhere until you resume or sign in again. | Resume muting |
-| Not working | The watcher has not been able to mute for about 10 seconds, is not running, or does not answer. | Try again, or Start muting |
-| Check this | Something needs a decision, such as `Voice chat` being picked, or a device that a pattern in `settings.txt` still covers. | Depends on the case |
+| Not working | The watcher has not been able to mute for about 10 seconds, is not running, or does not answer. Or Windows audio does not answer the window, Windows has kept Discord unmuted on a picked device for 6 seconds, or `settings.txt` cannot be used. | Try again, Start muting or Resume muting, and Open log. Only Open log when `settings.txt` cannot be used, or when Try again could not end a watcher that does not answer. |
+| Check this | Something needs a decision, such as `Voice chat` being picked, a device that a pattern in `settings.txt` still covers, or a change that did not go through. | Depends on the case, such as Unpick Voice chat and Pause muting |
 
 Below the status, "Where should Discord stay muted?" lists the playback
 devices. Tick a device to pick it. Each row shows what Windows reports for
@@ -95,7 +98,9 @@ because the C# compiler it uses ships with Windows.
 
 ## Commands
 
-Everything the window does can also be done in a terminal. The exe is a
+Picking devices and pausing can also be done in a terminal, and `--status`
+shows what the window shows. Adding or removing one app is done in the window
+or in `settings.txt`, and Start with Windows only in the window. The exe is a
 windowed program, so in PowerShell end the commands that print something with
 `| Out-Host`.
 
@@ -246,8 +251,9 @@ Discord.
 
 | Check | What it proves |
 |---|---|
-| `.\tools\verify.ps1 -Unit` | Every status sentence, row state and button, from fixtures. |
+| `.\tools\verify.ps1 -Unit` | Every status sentence, row state and button, from fixtures, and the window's world over scratch copies of `settings.txt`, with Windows audio made to fail. Also that this table lists every check `verify.ps1` has. |
 | `.\tools\verify.ps1 -Shots` | The window's pixels for every state, dark and light, at 100% and 150%. |
+| `.\tools\verify.ps1 -Soak` | One window through thousands of snapshots, theme and DPI changes and 40 open and close cycles, failing when GDI or USER objects, private bytes or threads keep growing. |
 | `.\tools\verify.ps1 -Live` | The built exe end to end from a scratch copy: its watcher, its window driven through MSAA, and a silent probe in Discord's place. |
 | `.\tools\verify.ps1 -Memory` | The watcher's private memory against `tools\baseline-memory.txt`, and that it loaded neither WinForms nor System.Drawing. |
 | `.\tests\core\prove.ps1` | The watcher, pause, the tray, install, upgrade and uninstall in sandbox folders. |

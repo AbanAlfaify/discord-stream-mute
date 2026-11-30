@@ -6,7 +6,10 @@
 #                                         not gated: it sits at one of two levels about 1.5 MB apart, depending on
 #                                         whether another app opened audio early in the run, for any build.
 #   .\tools\verify.ps1 -Memory -Record    The same, then write the result as the new baseline.
-#   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures.
+#   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures,
+#                                         then the window's LiveWorld over scratch copies in %TEMP%, reading
+#                                         Windows audio only and making it fail on demand. Also fails when the
+#                                         README's list of checks leaves out a check this script has.
 #   .\tools\verify.ps1 -Shots             Open the real window over every fixture, dark and light, at 100% and 150%,
 #                                         capture each with PrintWindow into -ShotsDir, check that the client corners
 #                                         and caption are the Ground token and that no row moves when one is clicked,
@@ -48,6 +51,7 @@ $baselinePath = Join-Path $PSScriptRoot 'baseline-memory.txt'
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $failed = $false
 . (Join-Path $PSScriptRoot 'TrayEntries.ps1')
+$checks = @($MyInvocation.MyCommand.Parameters.Values | Where-Object { $_.SwitchParameter -and $_.Name -ne 'Record' } | ForEach-Object { $_.Name })
 
 function Fail([string]$message) {
     Write-Host "FAIL: $message"
@@ -207,6 +211,10 @@ function Build-Tests {
 function Test-Unit([string]$testsExe) {
     & $testsExe unit | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "the presenter tests failed (exit code $LASTEXITCODE)" }
+    $readme = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\README.md'))
+    $missing = @($checks | Where-Object { $readme -notmatch ('verify\.ps1 -' + $_ + '\b') })
+    if ($missing.Count -gt 0) { Fail "README.md does not list .\tools\verify.ps1 -$($missing -join ', -')" }
+    else { Write-Host "README.md lists every check: -$($checks -join ', -')." }
 }
 
 # The test windows open off every screen, never activated and without a taskbar button, so a run
