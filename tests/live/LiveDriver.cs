@@ -200,7 +200,7 @@ namespace DiscordStreamMute.Tests
             WriteSettings("*", appA);
             Until(delegate { return Status() != was; }, 3 * Second);
             Row().DoDefault();
-            ui = Until(delegate { return Status().StartsWith("Check this. " + device + " is still picked. It is covered by the pattern * in settings.txt."); }, 3 * Second);
+            ui = Until(delegate { return Says(" is still picked. It is covered by the pattern * in settings.txt."); }, 3 * Second);
             Check("unticking a device that a saved pattern still covers leaves it ticked and names the pattern",
                 ui >= 0 && RowIs(true, "Muted") && Muted(appA) == true && Saved().Contains("device = *"), Status() + "\n" + Describe(Row()) + "\nsettings.txt: " + Saved());
             WriteSettings(device, appA);
@@ -210,7 +210,7 @@ namespace DiscordStreamMute.Tests
             Process holder = Start(testsExe, "hold-pass 18000");
             Thread.Sleep(700);
             Row().DoDefault();
-            ui = Until(delegate { return Status().StartsWith("Check this. " + device + " is unpicked. Discord Stream Mute was busy"); }, 20 * Second);
+            ui = Until(delegate { return Says(" is unpicked. Discord Stream Mute was busy"); }, 20 * Second);
             Check("an unpick that finds the watcher busy for 15 s still unmutes, and says the watcher may mute once more",
                 ui > 14 * Second && ui < 19 * Second && Muted(appA) == false && RowIs(false, "Not muted"), "after " + ui + " ms: " + Status() + "\n" + Describe(Row()));
             End(holder);
@@ -386,6 +386,17 @@ namespace DiscordStreamMute.Tests
         private WatcherStatus Watcher()
         {
             return WatcherLink.Send(copy, WatcherRequest.Query);
+        }
+
+        // A Check this status about the probe's device. The window names it
+        // in full only when another row shares its short name, such as a
+        // second "Headphones", so either form is the device.
+        private bool Says(string rest)
+        {
+            string name, adapter;
+            DeviceSnapshot.SplitName(device, out name, out adapter);
+            string status = Status();
+            return status.StartsWith("Check this. " + device + rest) || status.StartsWith("Check this. " + name + rest);
         }
 
         private void WriteSettings(string devicePattern, string app)
