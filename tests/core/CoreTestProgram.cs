@@ -21,6 +21,8 @@
 //   key <virtual key>...       Key presses for the open tray menu.
 //   setting-change <times>     WM_SETTINGCHANGE, as Windows sends it to every top-level window.
 //   hold-pass <ms>             Holds the copy's PassLock, as a stuck watcher would.
+//   stale-pass <ms>            A pass that began on the old settings: takes the copy's PassLock,
+//                              reads settings.txt, waits, then mutes on what it read and lets go.
 //   suspend <pid> | unsuspend <pid>
 //   app add|remove <name>      AppPicker.SetPicked.
 //   install <root> <exe> [--device X] [--app Y]    Setup.Install into the sandbox <root>.
@@ -101,6 +103,18 @@ namespace DiscordStreamMute
                 case "hold-pass":
                     Console.WriteLine(copy.PassLock.Enter(0) ? "holding" : "busy");
                     Thread.Sleep(int.Parse(args[1]));
+                    return 0;
+                case "stale-pass":
+                    if (!copy.PassLock.Enter(0)) return 1;
+                    try
+                    {
+                        Settings read;
+                        string problem;
+                        if (!SettingsFile.TryRead(copy.SettingsPath, out read, out problem)) throw new InvalidOperationException(problem);
+                        Thread.Sleep(int.Parse(args[1]));
+                        Audio.Scan(read, Audio.ActionMute);
+                    }
+                    finally { copy.PassLock.Exit(); }
                     return 0;
                 case "suspend":
                 case "unsuspend":

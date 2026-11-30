@@ -576,6 +576,19 @@ function Scenario-Edges([string]$device) {
     Check 'removing the last entry that picks it unmutes it' ($out -match "unmuted $name" -and (Probe-State $apps $name) -eq 'NOT muted') ($out -replace "`r?`n", ' / ')
     $probe.Kill()
 
+    # A pass that began on the old settings mutes the app after its removal was saved, while the app was not
+    # muted yet, as when its session has just opened. The removal waits for that pass and then unmutes.
+    $stale = New-Copy 'edge-apps-stale' @("device = $device", "app = $name", 'app = NoSuchApp')
+    $probe = Start-Probe $name
+    Wait-Until { (Probe-State $stale $name) -eq 'NOT muted' } 3000 | Out-Null
+    $pass = Start-Process -FilePath (Join-Path $stale 'DsmCoreTests.exe') -ArgumentList 'stale-pass 1500' -WindowStyle Hidden -PassThru
+    Start-Sleep -Milliseconds 500
+    $out = Tests $stale @('app', 'remove', $name)
+    $pass.WaitForExit(5000) | Out-Null
+    $state = Probe-State $stale $name
+    Check 'removing an app that is not muted yet waits for a pass on the old settings, then unmutes' ($out -match "unmuted $name" -and $state -eq 'NOT muted') (($out -replace "`r?`n", ' / ') + "; probe $state once the pass is over")
+    $probe.Kill()
+
     $idle = New-Copy 'edge-apps-idle' @('device = Made Up Headset', "app = $name", 'app = NoSuchApp')
     $holder = Start-Process -FilePath (Join-Path $idle 'DsmCoreTests.exe') -ArgumentList 'hold-pass 20000' -WindowStyle Hidden -PassThru
     Start-Sleep -Milliseconds 700

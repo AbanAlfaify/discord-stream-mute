@@ -229,9 +229,9 @@ namespace DiscordStreamMute
         // Adds or removes an app entry: a process name, with or without
         // ".exe", or a pattern. Removing one unmutes, once and on the picked
         // devices, the apps that no remaining entry picks, and waits for the
-        // watcher only when there is such an app to unmute, the way an unpick
-        // does. As there, nothing after the save throws. The result uses
-        // Picked, AlreadyPicked, Unpicked and NotPicked.
+        // watcher only when the removed entry picked a session there, the way
+        // an unpick does. As there, nothing after the save throws. The result
+        // uses Picked, AlreadyPicked, Unpicked and NotPicked.
         public static PickResult SetPicked(Instance instance, string name, bool picked)
         {
             string app = (name ?? "").Trim();
@@ -239,6 +239,7 @@ namespace DiscordStreamMute
             if (app.Length == 0) throw new InvalidOperationException("An app needs a name: its process name, such as Discord.");
 
             PickResult result = new PickResult();
+            bool dropped = false;
             Settings saved = SettingsFile.Update(instance, delegate(Settings settings)
             {
                 int at = settings.Apps.FindIndex(delegate(string existing) { return string.Equals(existing, app, StringComparison.OrdinalIgnoreCase); });
@@ -253,8 +254,14 @@ namespace DiscordStreamMute
                     if (at >= 0) settings.Apps.RemoveAt(at);
                 }
                 if (result.Outcome == PickOutcome.Picked || result.Outcome == PickOutcome.Unpicked) result.Entries.Add(app);
+
+                // Muted or not: a pass that began on the old settings may still
+                // mute a session that is not muted yet, such as one that has
+                // just opened. Decided before the save, so a failure of
+                // Windows audio here saves nothing.
+                if (result.Outcome == PickOutcome.Unpicked) dropped = Dropped(settings, app, false).Count > 0;
             });
-            if (result.Outcome != PickOutcome.Unpicked) return result;
+            if (!dropped) return result;
             try { Unmute(instance, saved, app, result); }
             catch (Exception ex) { result.UnmuteProblem = ex.Message; }
             return result;
@@ -262,9 +269,8 @@ namespace DiscordStreamMute
 
         private static void Unmute(Instance instance, Settings saved, string app, PickResult result)
         {
-            if (MutedAndDropped(saved, app).Count == 0) return;
-
             bool locked = instance.PassLock.Enter(DevicePicker.UnpickWaitMs);
+            result.WatcherBusy = !locked;
             try
             {
                 // Read again: another command may have added an entry since
@@ -274,9 +280,8 @@ namespace DiscordStreamMute
                 if (!SettingsFile.TryRead(instance.SettingsPath, out now, out problem)) now = saved;
                 Settings only = new Settings();
                 only.Devices = now.Devices;
-                only.Apps = MutedAndDropped(now, app);
+                only.Apps = Dropped(now, app, true);
                 if (only.Apps.Count == 0) return;
-                result.WatcherBusy = !locked;
                 foreach (SessionInfo s in Audio.Scan(only, Audio.ActionUnmute))
                 {
                     if (s.Changed) result.Unmuted.Add(s);
@@ -288,11 +293,12 @@ namespace DiscordStreamMute
             }
         }
 
-        // The process names that are muted on a picked device, that the
-        // removed entry picked, and that no remaining entry picks. Decided
-        // per process and not per entry: with "Discord" and "Discord*" both
-        // saved, removing the pattern leaves Discord picked.
-        private static List<string> MutedAndDropped(Settings remaining, string removed)
+        // The process names with a session on a picked device that the
+        // removed entry picked and no remaining entry picks, all of them or
+        // only the muted ones. Decided per process and not per entry: with
+        // "Discord" and "Discord*" both saved, removing the pattern leaves
+        // Discord picked.
+        private static List<string> Dropped(Settings remaining, string removed, bool mutedOnly)
         {
             Settings was = new Settings();
             was.Devices = remaining.Devices;
@@ -300,7 +306,7 @@ namespace DiscordStreamMute
             List<string> names = new List<string>();
             foreach (SessionInfo s in Audio.Scan(was, Audio.ActionReport))
             {
-                if (s.TargetDevice && s.TargetApp && s.Muted && !Audio.MatchesAny(remaining.Apps, s.App) && !names.Contains(s.App)) names.Add(s.App);
+                if (s.TargetDevice && s.TargetApp && (s.Muted || !mutedOnly) && !Audio.MatchesAny(remaining.Apps, s.App) && !names.Contains(s.App)) names.Add(s.App);
             }
             return names;
         }
