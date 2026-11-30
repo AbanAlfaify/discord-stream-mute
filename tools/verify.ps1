@@ -8,7 +8,9 @@
 #   .\tools\verify.ps1 -Shots             Open the real window over every fixture, dark and light, at 100% and 150%,
 #                                         capture each with PrintWindow into -ShotsDir, check that the client corners
 #                                         and caption are the Ground token and that no row moves when one is clicked,
-#                                         then drive one window through MSAA (tab order, Space, the fold, names).
+#                                         then drive one window through MSAA (tab order, Space, the fold, names),
+#                                         then the keyboard checks (focus after each action, arrows, the field) on a
+#                                         private desktop that is never switched to, so nothing shows or takes focus.
 #   .	oolserify.ps1 -Soak              One window in the test exe's own process through thousands of snapshots,
 #                                         theme and DPI changes, Add app after a theme change, and 40 open/close
 #                                         cycles. Fails when GDI or USER objects, private bytes or threads keep
@@ -192,7 +194,9 @@ function Test-Shots([string]$testsExe) {
     $transcript = Join-Path $ShotsDir 'msaa.txt'
     & $testsExe msaa on | Tee-Object -FilePath $transcript | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "the MSAA drive failed (exit code $LASTEXITCODE)" }
-    Write-Host "PNGs and the MSAA transcript are in $ShotsDir. Look at each PNG beside its C artboard."
+    & $testsExe focus | Tee-Object -FilePath (Join-Path $ShotsDir 'focus.txt') | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "the keyboard checks failed (exit code $LASTEXITCODE)" }
+    Write-Host "PNGs and the MSAA and focus transcripts are in $ShotsDir. Look at each PNG beside its C artboard."
     Stop-Leftovers $testsExe
 }
 

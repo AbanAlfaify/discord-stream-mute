@@ -135,7 +135,7 @@ namespace DiscordStreamMute.Tests
         {
             AppsLine apps = (AppsLine)Get(w, "apps");
             Set(apps, "adding", adding);
-            Call(apps, "Rebuild");
+            Call(apps, "Rebuild", new object[] { null });
         }
 
         // One model change per step, through what creates, destroys and

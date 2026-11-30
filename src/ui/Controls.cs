@@ -144,6 +144,21 @@ namespace DiscordStreamMute
         }
     }
 
+    // For the parts that are read but never focused: the status text, group
+    // headers, the warning note, the list and the apps group. Without it oleacc
+    // reports every enabled window as focusable, and UIA passes that on.
+    internal sealed class ReadOnlyAccessible : Control.ControlAccessibleObject
+    {
+        public ReadOnlyAccessible(Control owner) : base(owner)
+        {
+        }
+
+        public override AccessibleStates State
+        {
+            get { return base.State & ~AccessibleStates.Focusable; }
+        }
+    }
+
     internal static class FocusRing
     {
         // 2 px in the Focus token, 2 px outside `face`.
@@ -186,15 +201,40 @@ namespace DiscordStreamMute
         {
             if (view.Same(View)) return;
             View = view;
+            bool renamed = AccessibleName != view.SpokenName;
             AccessibleName = view.SpokenName;
             AccessibleDescription = view.SpokenHelp;
+            bool rechecked = Checked != view.Checked;
             Checked = view.Checked;
+            // A Checked change raises its own name change; the state text can change without one.
+            if (renamed && !rechecked && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.NameChange, -1);
             Invalidate();
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new RowAccessible(this);
+        }
+
+        // UIA passes Help on as HelpText; accDescription reaches only LegacyIAccessible.
+        private sealed class RowAccessible : CheckBoxAccessibleObject
+        {
+            private readonly DeviceRow row;
+
+            public RowAccessible(DeviceRow row) : base(row)
+            {
+                this.row = row;
+            }
+
+            public override string Help
+            {
+                get { return row.View == null ? null : row.View.SpokenHelp; }
+            }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if ((keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Home || keyData == Keys.End) && Navigate != null)
+            if (DeviceList.IsNavigation(keyData) && Navigate != null)
             {
                 Navigate(this, keyData);
                 return true;
@@ -314,6 +354,11 @@ namespace DiscordStreamMute
             AccessibleRole = AccessibleRole.Alert;
         }
 
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ReadOnlyAccessible(this);
+        }
+
         public void SetText(string text)
         {
             if (Text == text) return;
@@ -368,7 +413,8 @@ namespace DiscordStreamMute
             Text = label;
             Count = count;
             Expanded = expanded;
-            AccessibleName = count.Length > 0 ? label + ", " + count : label;
+            // UIA gives a push button no ExpandCollapse pattern, so the state is in the name too.
+            AccessibleName = (count.Length > 0 ? label + ", " + count : label) + (expanded ? ", expanded" : ", collapsed");
             if (changed && IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.StateChange, -1);
             Invalidate();
         }
@@ -410,7 +456,7 @@ namespace DiscordStreamMute
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if ((keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Home || keyData == Keys.End) && Navigate != null)
+            if (DeviceList.IsNavigation(keyData) && Navigate != null)
             {
                 Navigate(this, keyData);
                 return true;
@@ -482,6 +528,11 @@ namespace DiscordStreamMute
             AccessibleRole = AccessibleRole.StaticText;
         }
 
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ReadOnlyAccessible(this);
+        }
+
         public void SetView(GroupView view)
         {
             if (Text == view.Title && Count == view.Count) return;
@@ -504,85 +555,21 @@ namespace DiscordStreamMute
         }
     }
 
-    // A 4 px thumb in the Control token, shown only while the list overflows.
-    internal sealed class ThinScrollBar : Control
-    {
-        public int Viewport, Content, Value;
-        public event Action<int> Scrolled;
-
-        private readonly Skin skin;
-        private int dragFrom = -1, dragValue;
-
-        public ThinScrollBar(Skin skin)
-        {
-            this.skin = skin;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Selectable, false);
-            TabStop = false;
-            AccessibleRole = AccessibleRole.ScrollBar;
-            AccessibleName = "Playback devices";
-        }
-
-        private Rectangle Thumb
-        {
-            get
-            {
-                if (Content <= Viewport || Content == 0) return Rectangle.Empty;
-                int height = Math.Max(skin.M.Px(24), Height * Viewport / Content);
-                int top = (Height - height) * Value / Math.Max(1, Content - Viewport);
-                int width = skin.M.Px(4);
-                return new Rectangle(Width - width - skin.M.Px(2), top, width, height);
-            }
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (Thumb.Contains(e.Location))
-            {
-                dragFrom = e.Y;
-                dragValue = Value;
-                Capture = true;
-            }
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            if (dragFrom >= 0 && Scrolled != null)
-            {
-                int track = Math.Max(1, Height - Thumb.Height);
-                Scrolled(dragValue + (e.Y - dragFrom) * (Content - Viewport) / track);
-            }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            dragFrom = -1;
-            Capture = false;
-            base.OnMouseUp(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.Clear(skin.Theme.Ground);
-            Rectangle thumb = Thumb;
-            if (!thumb.IsEmpty) Glyphs.FillRounded(e.Graphics, skin.Theme.Control, thumb, thumb.Width / 2f);
-        }
-    }
-
     // A fixed viewport over the device rows, the fold button and the group
     // headers. Rows are real child windows, keyed by device, so a tick
     // repaints one row and never moves another. The list is one tab stop:
-    // arrows, Home and End move between rows and the fold button.
+    // arrows, Home and End move between rows and the fold button. The right
+    // ScrollColumn is the list's own: a 4 px thumb in the Control token is
+    // painted there while the list overflows, beside the rows, never on them.
     internal sealed class DeviceList : Control
     {
         public event Action<RowView> RowToggled;
         public event Action FoldToggled;
 
+        public const int ScrollColumn = 8;
+
         private readonly Skin skin;
         private readonly Control content;
-        private readonly ThinScrollBar bar;
         private readonly FoldButton fold;
         private readonly Dictionary<DeviceKey, DeviceRow> rows = new Dictionary<DeviceKey, DeviceRow>();
         private readonly Dictionary<DeviceKey, WarningNote> notes = new Dictionary<DeviceKey, WarningNote>();
@@ -594,6 +581,7 @@ namespace DiscordStreamMute
         private int scroll;
         private int contentHeight;
         private bool trailingSpace;
+        private int dragFrom = -1, dragScroll;
 
         public DeviceList(Skin skin)
         {
@@ -606,15 +594,21 @@ namespace DiscordStreamMute
 
             content = new ListContent(skin);
             Controls.Add(content);
-            bar = new ThinScrollBar(skin);
-            bar.Scrolled += ScrollTo;
-            Controls.Add(bar);
-            bar.BringToFront();
 
             fold = new FoldButton(skin);
             fold.Click += delegate { if (FoldToggled != null) FoldToggled(); };
             fold.Navigate += delegate(FoldButton f, Keys k) { Step(f, k); };
             fold.GotFocus += delegate { Current(fold); };
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ReadOnlyAccessible(this);
+        }
+
+        public static bool IsNavigation(Keys key)
+        {
+            return key == Keys.Up || key == Keys.Down || key == Keys.Left || key == Keys.Right || key == Keys.Home || key == Keys.End;
         }
 
         private sealed class ListContent : Control
@@ -627,6 +621,12 @@ namespace DiscordStreamMute
                 SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
                 SetStyle(ControlStyles.Selectable, false);
                 TabStop = false;
+                AccessibleName = "Playback devices";
+            }
+
+            protected override AccessibleObject CreateAccessibilityInstance()
+            {
+                return new ReadOnlyAccessible(this);
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -748,7 +748,7 @@ namespace DiscordStreamMute
         {
             Metrics m = skin.M;
             int y = 0;
-            int width = Width;
+            int width = Math.Max(0, Width - m.Px(ScrollColumn));
             int index = 0;
             foreach (KeyValuePair<Control, int> item in items)
             {
@@ -759,6 +759,8 @@ namespace DiscordStreamMute
                 else if (c is WarningNote) height = ((WarningNote)c).HeightFor(width);
                 else height = m.Px(32);
                 c.Bounds = new Rectangle(0, y, width, height);
+                // Screen readers read children in this order, so it follows the screen.
+                content.Controls.SetChildIndex(c, index);
                 c.TabIndex = index++;
                 y += height;
             }
@@ -766,7 +768,6 @@ namespace DiscordStreamMute
             contentHeight = y;
             UpdateTabStops();
             content.Bounds = new Rectangle(0, -scroll, width, Math.Max(contentHeight, Height));
-            bar.Bounds = new Rectangle(Width - m.Px(8), 0, m.Px(8), Height);
             ScrollTo(scroll);
         }
 
@@ -795,15 +796,19 @@ namespace DiscordStreamMute
             EnsureVisible(control);
         }
 
+        // Left and Right move like Up and Down, and nothing wraps.
         private void Step(Control from, Keys key)
         {
             List<Control> list = Focusables();
             int i = list.IndexOf(from);
             if (i < 0 || list.Count == 0) return;
-            if (key == Keys.Up) i = Math.Max(0, i - 1);
-            else if (key == Keys.Down) i = Math.Min(list.Count - 1, i + 1);
+            if (key == Keys.Up || key == Keys.Left) i = Math.Max(0, i - 1);
+            else if (key == Keys.Down || key == Keys.Right) i = Math.Min(list.Count - 1, i + 1);
             else if (key == Keys.Home) i = 0;
             else if (key == Keys.End) i = list.Count - 1;
+            // WinForms shows focus cues for Tab only; an arrow is a keyboard move too.
+            Form form = FindForm();
+            if (form != null) Native.SendMessage(form.Handle, 0x0127, (IntPtr)0x00010002, IntPtr.Zero);   // WM_CHANGEUISTATE, UIS_CLEAR, UISF_HIDEFOCUS
             list[i].Focus();
         }
 
@@ -819,11 +824,48 @@ namespace DiscordStreamMute
             value = Math.Max(0, Math.Min(max, value));
             scroll = value;
             if (content.Top != -scroll) content.Top = -scroll;
-            bar.Viewport = Height;
-            bar.Content = contentHeight;
-            bar.Value = scroll;
-            bar.Visible = contentHeight > Height;
-            bar.Invalidate();
+            Invalidate(new Rectangle(Width - skin.M.Px(ScrollColumn), 0, skin.M.Px(ScrollColumn), Height));
+        }
+
+        private Rectangle Thumb
+        {
+            get
+            {
+                if (contentHeight <= Height || contentHeight == 0) return Rectangle.Empty;
+                Metrics m = skin.M;
+                int height = Math.Max(m.Px(24), Height * Height / contentHeight);
+                int top = (Height - height) * scroll / Math.Max(1, contentHeight - Height);
+                return new Rectangle(Width - m.Px(ScrollColumn) + m.Px(2), top, m.Px(4), height);
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Rectangle thumb = Thumb;
+            if (!thumb.IsEmpty && e.X >= thumb.Left - skin.M.Px(2) && e.Y >= thumb.Top && e.Y < thumb.Bottom)
+            {
+                dragFrom = e.Y;
+                dragScroll = scroll;
+                Capture = true;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (dragFrom >= 0)
+            {
+                int track = Math.Max(1, Height - Thumb.Height);
+                ScrollTo(dragScroll + (e.Y - dragFrom) * (contentHeight - Height) / track);
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            dragFrom = -1;
+            Capture = false;
+            base.OnMouseUp(e);
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -843,6 +885,8 @@ namespace DiscordStreamMute
         protected override void OnPaint(PaintEventArgs e)
         {
             e.Graphics.Clear(skin.Theme.Ground);
+            Rectangle thumb = Thumb;
+            if (!thumb.IsEmpty) Glyphs.FillRounded(e.Graphics, skin.Theme.Control, thumb, thumb.Width / 2f);
         }
     }
 
@@ -854,6 +898,42 @@ namespace DiscordStreamMute
         public event Action Commit;
         public event Action Abandon;
         public Skin Skin;
+
+        // Why Enter did not add the draft, until the text changes.
+        public string Error;
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new DraftAccessible(this);
+        }
+
+        // The placeholder and the error are painted; Help is how UIA reads them (HelpText).
+        private sealed class DraftAccessible : ControlAccessibleObject
+        {
+            private readonly DraftBox box;
+
+            public DraftAccessible(DraftBox box) : base(box)
+            {
+                this.box = box;
+            }
+
+            public override string Help
+            {
+                get { return box.Error ?? box.Placeholder; }
+            }
+        }
+
+        public void Announce(string text)
+        {
+            if (!IsHandleCreated) return;
+            AccessibilityNotifyClients(AccessibleEvents.DescriptionChange, -1);
+            try
+            {
+                AccessibilityObject.RaiseAutomationNotification(System.Windows.Forms.Automation.AutomationNotificationKind.ActionAborted,
+                    System.Windows.Forms.Automation.AutomationNotificationProcessing.ImportantMostRecent, text);
+            }
+            catch (Exception) { }
+        }
 
         protected override bool IsInputKey(Keys keyData)
         {
@@ -957,9 +1037,14 @@ namespace DiscordStreamMute
             Metrics m = skin.M;
             g.Clear(t.Ground);
             Glyphs.FillRounded(g, t.Field, ClientRectangle, m.Pxf(4));
-            Color border = Warns ? t.Warning : t.Control;
-            Glyphs.StrokeRounded(g, border, ClientRectangle, m.Pxf(4), m.Px(1));
-            if (Box.Focused) Glyphs.StrokeRounded(g, t.Focus, ClientRectangle, m.Pxf(4), m.Px(2));
+            if (!Box.Focused)
+            {
+                Glyphs.StrokeRounded(g, Warns ? t.Warning : t.Control, ClientRectangle, m.Pxf(4), m.Px(1));
+                return;
+            }
+            Glyphs.StrokeRounded(g, t.Focus, ClientRectangle, m.Pxf(4), m.Px(2));
+            // The field keeps focus after a refused Enter, so the warning goes just inside the ring.
+            if (Warns) Glyphs.StrokeRounded(g, t.Warning, Rectangle.Inflate(ClientRectangle, -m.Px(2), -m.Px(2)), m.Pxf(2), m.Px(1));
         }
     }
 
@@ -1003,12 +1088,24 @@ namespace DiscordStreamMute
             input.Box.TextChanged += delegate
             {
                 if (error == null) return;
-                error = null;
-                input.Warns = false;
-                input.Invalidate();
+                SetError(null);
                 Changed();
             };
             Controls.Add(add);
+        }
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ReadOnlyAccessible(this);
+        }
+
+        private void SetError(string text)
+        {
+            error = text;
+            input.Box.Error = text;
+            input.Box.AccessibleDescription = text;
+            input.Warns = text != null;
+            input.Invalidate();
         }
 
         private ActionButton Quiet(string text, bool muted, int faceHeight)
@@ -1030,7 +1127,10 @@ namespace DiscordStreamMute
         {
             if (string.Join("\n", view.ToArray()) == string.Join("\n", apps.ToArray())) return;
             apps = new List<string>(view);
-            foreach (ActionButton b in removes) b.Dispose();
+            // The names are painted, so the group's name carries them for screen readers.
+            AccessibleName = "Apps to mute, " + string.Join(", ", apps.ToArray());
+            int focused = removes.FindIndex(delegate(ActionButton b) { return b.Focused; });
+            List<ActionButton> old = new List<ActionButton>(removes);
             removes.Clear();
             for (int i = 1; i < apps.Count; i++)
             {
@@ -1040,24 +1140,23 @@ namespace DiscordStreamMute
                 remove.Click += delegate { if (AppRemoved != null) AppRemoved(app); };
                 removes.Add(remove);
             }
-            Rebuild();
+            // A removed app's button had focus: the one now in its place, or Add app, takes it.
+            Rebuild(focused < 0 ? null : focused < removes.Count ? removes[focused] : (Control)add);
+            foreach (ActionButton b in old) b.Dispose();
         }
 
         private void Open()
         {
             adding = true;
             input.Box.Text = "";
-            Rebuild();
-            input.Box.Focus();
+            Rebuild(input.Box);
         }
 
         private void Close()
         {
             adding = false;
-            error = null;
-            input.Warns = false;
-            Rebuild();
-            add.Focus();
+            SetError(null);
+            Rebuild(add);
             Changed();
         }
 
@@ -1067,9 +1166,8 @@ namespace DiscordStreamMute
             string problem = Presenter.CheckApp(input.Box.Text, apps, out name);
             if (problem != null)
             {
-                error = problem;
-                input.Warns = true;
-                input.Invalidate();
+                SetError(problem);
+                input.Box.Announce(problem);
                 Changed();
                 Invalidate();
                 return;
@@ -1083,8 +1181,11 @@ namespace DiscordStreamMute
             if (HeightChanged != null) HeightChanged();
         }
 
-        // Puts the children that belong to the current mode in tab order.
-        private void Rebuild()
+        // Puts the children that belong to the current mode in tab and
+        // reading order. `focus` takes focus before the old children leave:
+        // removing the focused control first would drop focus on the group
+        // or send it through the top of the window.
+        private void Rebuild(Control focus)
         {
             SuspendLayout();
             List<Control> wanted = new List<Control>();
@@ -1099,17 +1200,19 @@ namespace DiscordStreamMute
                 wanted.AddRange(removes.ToArray());
                 wanted.Add(add);
             }
+            for (int i = 0; i < wanted.Count; i++)
+            {
+                if (wanted[i].Parent != this) Controls.Add(wanted[i]);
+                Controls.SetChildIndex(wanted[i], i);
+                wanted[i].TabIndex = i;
+            }
+            Arrange();
+            if (focus != null) focus.Focus();
             foreach (Control c in new List<Control>(OfType(Controls)))
             {
                 if (!wanted.Contains(c)) Controls.Remove(c);
             }
-            for (int i = 0; i < wanted.Count; i++)
-            {
-                if (wanted[i].Parent != this) Controls.Add(wanted[i]);
-                wanted[i].TabIndex = i;
-            }
             ResumeLayout();
-            Arrange();
         }
 
         private static IEnumerable<Control> OfType(ControlCollection controls)
@@ -1320,6 +1423,11 @@ namespace DiscordStreamMute
             get { return view; }
         }
 
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new ReadOnlyAccessible(this);
+        }
+
         public void Show(StatusView next)
         {
             bool spokenChanged = view == null || view.Spoken != next.Spoken;
@@ -1328,21 +1436,39 @@ namespace DiscordStreamMute
             Primary.SetView(next.Primary);
             Secondary.SetView(next.Secondary);
             Quiet.SetView(next.Quiet);
-            Show(Primary, next.Primary != null);
-            Show(Secondary, next.Secondary != null);
-            Show(Quiet, next.Quiet != null);
+            ActionButton[] buttons = { Primary, Secondary, Quiet };
+            bool[] shown = { next.Primary != null, next.Secondary != null, next.Quiet != null };
+            ActionButton focused = null, first = null;
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                if (buttons[i].Focused) focused = buttons[i];
+                if (!shown[i]) continue;
+                if (first == null) first = buttons[i];
+                if (buttons[i].Parent != this) Controls.Add(buttons[i]);
+            }
+            int index = 0;
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                if (shown[i]) Controls.SetChildIndex(buttons[i], index++);
+            }
+            // Pause muting turns into Resume muting: focus follows to the
+            // button now shown, before the pressed one leaves. Removing it
+            // first would leave focus on this static text.
+            if (focused != null && !shown[Array.IndexOf(buttons, focused)])
+            {
+                if (first != null) first.Focus();
+                else FindForm().SelectNextControl(this, true, true, true, true);
+            }
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                if (!shown[i] && buttons[i].Parent == this) Controls.Remove(buttons[i]);
+            }
             if (spokenChanged)
             {
                 AccessibleName = next.Spoken;
                 Invalidate();
             }
             if (announce && IsHandleCreated) Announce(next.Spoken);
-        }
-
-        private void Show(ActionButton button, bool shown)
-        {
-            if (shown && button.Parent != this) Controls.Add(button);
-            if (!shown && button.Parent == this) Controls.Remove(button);
         }
 
         private void Announce(string text)

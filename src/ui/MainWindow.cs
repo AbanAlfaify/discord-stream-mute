@@ -282,7 +282,8 @@ namespace DiscordStreamMute
             int appsTop = toggleTop - appsHeight;
             int listBottom = appsTop - m.Px(24);
 
-            list.Bounds = new Rectangle(m.Px(24), listTop, w - m.Px(48), Math.Max(0, listBottom - listTop));
+            // The list reaches 8 px into the right gutter for its scroll column, so rows keep their width.
+            list.Bounds = new Rectangle(m.Px(24), listTop, w - m.Px(48) + m.Px(DeviceList.ScrollColumn), Math.Max(0, listBottom - listTop));
             apps.Bounds = new Rectangle(gutter - inset, appsTop, w - 2 * gutter + 2 * inset, appsHeight);
             Size toggle = startup.Preferred;
             startup.Bounds = new Rectangle(w - gutter - m.Px(40) - inset, toggleTop + (m.Px(40) - m.Px(20)) / 2 - inset, toggle.Width, toggle.Height);
