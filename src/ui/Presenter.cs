@@ -360,11 +360,16 @@ namespace DiscordStreamMute
             return present.Contains(key);
         }
 
-        // A device that is gone stays picked while a saved entry that covered it is still saved.
+        // A device that is gone is picked while a saved entry covers its name,
+        // as the watcher matches it when the device comes back, also an entry
+        // saved while it was gone. A saved pattern's own row is picked while
+        // that pattern is saved.
         public bool IsPicked(DeviceKey key)
         {
             DeviceSnapshot device = Last(key);
             if (present.Contains(key)) return device.Picked;
+            string name = device.PickName ?? "";
+            if (name.IndexOf('*') < 0 && name.IndexOf('?') < 0) return Audio.MatchesAny(saved, name);
             foreach (string entry in device.CoveredBy)
             {
                 if (saved.Contains(entry)) return true;

@@ -190,6 +190,78 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        // The window opens with the Arctis picked by its name and the XLR not picked, both connected. Both are
+        // unplugged, and then "Headphones (*)" is saved, which covers both: the watcher mutes each one when it comes
+        // back. Both rows read ticked and Not connected, in either order of the two in Windows' list.
+        private static void WildcardSavedWhileAway()
+        {
+            const string wildcard = "Headphones (*)";
+            foreach (bool arctisFirst in new[] { true, false })
+            {
+                string order = arctisFirst ? "Arctis listed first" : "XLR listed first";
+                FixtureWorld world = FixtureWorld.Create("on");
+                world.Model.SavedDevices.Clear();
+                world.Model.SavedDevices.Add(FixtureWorld.Arctis);
+                world.Model.Devices.ForEach(delegate(DeviceSnapshot d)
+                {
+                    if (d.PickName == FixtureWorld.Arctis) return;
+                    d.Picked = false;
+                    d.CoveredBy.Clear();
+                    if (d.Audio == DiscordAudio.Muted) d.Audio = DiscordAudio.NotMuted;
+                });
+                DeviceSnapshot arctis = Find(world, FixtureWorld.Arctis);
+                DeviceSnapshot xlr = Find(world, FixtureWorld.HeadphonesXlr);
+                if (!arctisFirst)
+                {
+                    int at = world.Model.Devices.IndexOf(arctis);
+                    world.Model.Devices.Remove(xlr);
+                    world.Model.Devices.Insert(at, xlr);
+                }
+                RowLedger ledger = new RowLedger();
+                Show(world, ledger, false);
+
+                world.Model.Devices.Remove(arctis);
+                world.Model.Devices.Remove(xlr);
+                world.Model.Devices.Add(SavedEntry(FixtureWorld.Arctis, new[] { FixtureWorld.Arctis }));
+                Show(world, ledger, false);
+
+                string[] saved = { FixtureWorld.Arctis, wildcard };
+                world.Model.SavedDevices.Add(wildcard);
+                world.Model.Devices.RemoveAll(delegate(DeviceSnapshot d) { return !d.Connected; });
+                world.Model.Devices.Add(SavedEntry(FixtureWorld.Arctis, saved));
+                world.Model.Devices.Add(SavedEntry(wildcard, saved));
+                for (int read = 1; read <= 2; read++)
+                {
+                    WindowView v = Show(world, ledger, false);
+                    List<string> away = TickedAway(v);
+                    away.Sort(StringComparer.Ordinal);
+                    Equal("Headphones (Arctis Nova Pro Wireless), Not connected | Headphones (Elgato Wave:XLR), Not connected", string.Join(" | ", away.ToArray()), order + ", both ticked Not connected, read " + read);
+                    Equal("None of your playback devices are connected.", v.Status.Headline, order + ", read " + read);
+                    Equal("They will be muted again when they come back.", v.Status.Sub, order + ", read " + read);
+                }
+                world.Model.Watcher = WatcherStatus.Paused;
+                Equal("Your 2 playback devices will be muted again when you resume, or the next time you sign in.", Show(world, ledger, false).Status.Sub, order + ", paused");
+                world.Model.Watcher = WatcherStatus.Muting;
+
+                world.Model.Devices.RemoveAll(delegate(DeviceSnapshot d) { return !d.Connected; });
+                arctis.CoveredBy.Clear();
+                arctis.CoveredBy.AddRange(saved);
+                world.Model.Devices.Add(arctis);
+                WindowView back = Show(world, ledger, false);
+                Equal("Headphones (Elgato Wave:XLR), Not connected", string.Join(" | ", TickedAway(back).ToArray()), order + ", the Arctis back: the XLR is the one ticked Not connected row");
+                Equal("Headphones (Elgato Wave:XLR) is not connected. It will be muted again when it comes back.", back.Status.Sub, order + ", the Arctis back");
+
+                xlr.Picked = true;
+                xlr.CoveredBy.Clear();
+                xlr.CoveredBy.Add(wildcard);
+                xlr.Audio = DiscordAudio.Muted;
+                world.Model.Devices.Add(xlr);
+                back = Show(world, ledger, false);
+                True(Row(back, "Headphones (Elgato Wave:XLR)").Checked && Row(back, "Headphones (Elgato Wave:XLR)").StateText == "Muted", order + ", the XLR back too: ticked and Muted");
+                Equal("Nothing needs your attention.", back.Status.Sub, order + ", both back");
+            }
+        }
+
         // A not-connected row as DevicePicker.List gives a saved entry: covered by every saved entry that covers it.
         private static DeviceSnapshot SavedEntry(string text, string[] saved)
         {
