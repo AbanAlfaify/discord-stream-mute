@@ -1,10 +1,13 @@
 # Rerunnable checks. Each switch exits non-zero on failure.
 #
-#   .\tools\verify.ps1 -Memory            Run a watcher from a scratch copy of the exe and compare its private
-#                                         memory with tools\baseline-memory.txt. Fails if WinForms or
-#                                         System.Drawing is loaded in the watcher. The working set is printed and
-#                                         not gated: it sits at one of two levels about 1.5 MB apart, depending on
-#                                         whether another app opened audio early in the run, for any build.
+#   .\tools\verify.ps1 -Memory            Run a watcher from a scratch copy of the exe, and beside it one of the
+#                                         commit tools\baseline-memory.txt names, built again, and compare their
+#                                         private memory: both see the same audio activity of the PC. Without git
+#                                         or that commit, compare with the numbers recorded there. Fails if
+#                                         WinForms or System.Drawing is loaded in the watcher. The working set is
+#                                         printed and not gated: it sits at one of two levels about 1.5 MB apart,
+#                                         depending on whether another app opened audio early in the run, for any
+#                                         build.
 #   .\tools\verify.ps1 -Memory -Record    The same, then write the result as the new baseline.
 #   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures,
 #                                         then the window's LiveWorld over scratch copies in %TEMP%, reading
@@ -81,17 +84,15 @@ function Build-Probe([string]$folder, [string]$name = 'DsmAudioProbe') {
     return $probeExe
 }
 
-function Test-Memory {
-    Remove-StaleTrayEntries | Out-Null
-    $exePath = (Resolve-Path -LiteralPath $Exe).Path
-
+# A scratch copy of an exe for -Memory, with its own settings and probe, the probe started.
+function Start-MemoryCopy([string]$exePath) {
     $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $folder | Out-Null
     $copy = Join-Path $folder 'DiscordStreamMute.exe'
     Copy-Item -LiteralPath $exePath -Destination $copy
 
     # Written here so every build is measured on the same devices, whatever its built-in defaults are.
-    # Named for this run. Another test run's probe on the same device is then not this watcher's to mute.
+    # Named for this copy. Another run's probe on the same device is then not this watcher's to mute.
     # Muting a session that appears later brings pages back that the watcher had handed to Windows, and
     # the working set stays about 2 MB higher for the rest of the run (measured: 7.6 MB alone, 10.0 MB
     # beside a second run when both muted every DsmAudioProbe).
@@ -102,36 +103,90 @@ function Test-Memory {
     # The probe plays silence on the default playback device. When that is one of the devices, the watcher
     # has a real session to keep muted, as the baseline had Discord's.
     $probe = Start-Process -FilePath (Build-Probe $folder $probeName) -WindowStyle Hidden -PassThru
+    return [pscustomobject]@{ Folder = $folder; Copy = $copy; ProbeName = $probeName; Probe = $probe; Watcher = $null; CpuStart = $null; CpuSeconds = 0
+        WorkingSet = (New-Object System.Collections.Generic.List[double]); Private = (New-Object System.Collections.Generic.List[double]) }
+}
 
-    $watcher = Start-Process -FilePath $copy -ArgumentList '--watch' -WorkingDirectory $folder -WindowStyle Hidden -PassThru
+function Stop-MemoryCopy($run) {
+    if ($run.Watcher) {
+        if (-not $run.Watcher.HasExited) { & $run.Copy --stop | Out-Null }
+        if (-not $run.Watcher.WaitForExit(3000)) { $run.Watcher.Kill(); $run.Watcher.WaitForExit(3000) | Out-Null }
+    }
+    if (-not $run.Probe.HasExited) { $run.Probe.Kill(); $run.Probe.WaitForExit(3000) | Out-Null }
+    Remove-Item -LiteralPath $run.Folder -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# The exe of the commit the baseline was recorded from, built again in a scratch folder, or $null when it
+# cannot be. Other apps' audio sessions make every watcher run more passes and hold more memory (measured:
+# 0.5 to 0.7 MB more private memory for two builds alike), so the build under test is gated against this one
+# run beside it, which sees the same audio activity.
+function Build-Baseline([string]$commit) {
+    $folder = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N'))
+    $zip = "$folder.zip"
     try {
-        Start-Sleep -Seconds $WarmupSeconds
-        if ($watcher.HasExited) { throw "The watcher exited during the warmup (exit code $($watcher.ExitCode))." }
+        git -C (Join-Path $PSScriptRoot '..') archive --format=zip -o $zip $commit 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return $null }
+        # Not Expand-Archive: a Windows PowerShell started from PowerShell 7 loads 7's copy of it, which fails.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $folder)
+        & (Join-Path $folder 'build.ps1') | Out-Null
+        return [pscustomobject]@{ Folder = $folder; Exe = (Resolve-Path -LiteralPath (Join-Path $folder 'DiscordStreamMute.exe')).Path }
+    }
+    catch {
+        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    finally { Remove-Item -LiteralPath $zip -ErrorAction SilentlyContinue }
+}
 
-        $log = Join-Path $folder 'DiscordStreamMute.log'
+function Test-Memory {
+    Remove-StaleTrayEntries | Out-Null
+    $exePath = (Resolve-Path -LiteralPath $Exe).Path
+    $base = $null
+    if (Test-Path -LiteralPath $baselinePath) {
+        $base = @{}
+        foreach ($line in [IO.File]::ReadAllLines($baselinePath)) {
+            if ($line -match '^(\w+):\s*(.+)$') { $base[$Matches[1]] = $Matches[2] }
+        }
+    }
+    $beside = if (-not $Record -and $base -and $base['commit']) { Build-Baseline $base['commit'] } else { $null }
+
+    $runs = @(Start-MemoryCopy $exePath)
+    if ($beside) { $runs += Start-MemoryCopy $beside.Exe }
+    $tested = $runs[0]
+    try {
+        foreach ($run in $runs) { $run.Watcher = Start-Process -FilePath $run.Copy -ArgumentList '--watch' -WorkingDirectory $run.Folder -WindowStyle Hidden -PassThru }
+        Start-Sleep -Seconds $WarmupSeconds
+        foreach ($run in $runs) {
+            if ($run.Watcher.HasExited) { throw "A watcher exited during the warmup (exit code $($run.Watcher.ExitCode)): $($run.Copy)" }
+        }
+
+        $log = Join-Path $tested.Folder 'DiscordStreamMute.log'
         $logText = if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllText($log) } else { '' }
         $listening = ([regex]::Matches($logText, 'Listening on ')).Count
         if ($listening -eq 0) {
             throw 'The watcher is not listening on any of the devices, so the numbers would leave out the audio registrations. Connect one of the devices, or pass -Devices.'
         }
 
-        $samples = New-Object System.Collections.Generic.List[object]
-        $watcher.Refresh()
-        $cpuStart = $watcher.TotalProcessorTime
+        foreach ($run in $runs) { $run.Watcher.Refresh(); $run.CpuStart = $run.Watcher.TotalProcessorTime }
         $count = [int][Math]::Floor($Seconds / $IntervalSeconds) + 1
         for ($i = 0; $i -lt $count; $i++) {
             if ($i -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
-            $watcher.Refresh()
-            if ($watcher.HasExited) { throw 'The watcher exited while it was being sampled.' }
-            $samples.Add([pscustomobject]@{ WorkingSet = [double]$watcher.WorkingSet64; Private = [double]$watcher.PrivateMemorySize64 })
+            foreach ($run in $runs) {
+                $run.Watcher.Refresh()
+                if ($run.Watcher.HasExited) { throw "A watcher exited while it was being sampled: $($run.Copy)" }
+                $run.WorkingSet.Add([double]$run.Watcher.WorkingSet64)
+                $run.Private.Add([double]$run.Watcher.PrivateMemorySize64)
+            }
         }
-        $cpuSeconds = ($watcher.TotalProcessorTime - $cpuStart).TotalSeconds
+        foreach ($run in $runs) { $run.Watcher.Refresh(); $run.CpuSeconds = ($run.Watcher.TotalProcessorTime - $run.CpuStart).TotalSeconds }
+        $watcher = $tested.Watcher
         $modules = @($watcher.Modules | ForEach-Object { $_.ModuleName })
-        $muted = ([regex]::Matches([IO.File]::ReadAllText($log), "Muted $probeName")).Count
+        $muted = ([regex]::Matches([IO.File]::ReadAllText($log), "Muted $($tested.ProbeName)")).Count
 
         # Not gated: what one pause costs. Showing the tray icon loads the shell's libraries.
         $phases = foreach ($phase in @(@('--pause', 'paused, tray icon up'), @('--resume', 'muting again after the pause'))) {
-            & $copy $phase[0] | Out-Null
+            & $tested.Copy $phase[0] | Out-Null
             Start-Sleep -Seconds 10
             $watcher.Refresh()
             "{0}: working set {1} MB, private {2} MB" -f $phase[1], (Format-Mb (Mb $watcher.WorkingSet64)), (Format-Mb (Mb $watcher.PrivateMemorySize64))
@@ -139,15 +194,14 @@ function Test-Memory {
         $modulesAfterPause = @($watcher.Modules | ForEach-Object { $_.ModuleName })
     }
     finally {
-        if (-not $watcher.HasExited) { & $copy --stop | Out-Null }
-        if (-not $watcher.WaitForExit(3000)) { $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null }
-        if (-not $probe.HasExited) { $probe.Kill(); $probe.WaitForExit(3000) | Out-Null }
-        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
+        foreach ($run in $runs) { Stop-MemoryCopy $run }
+        if ($beside) { Remove-Item -LiteralPath $beside.Folder -Recurse -Force -ErrorAction SilentlyContinue }
         Remove-StaleTrayEntries | Out-Null
     }
 
-    $ws = $samples | ForEach-Object { $_.WorkingSet }
-    $pv = $samples | ForEach-Object { $_.Private }
+    $cpuSeconds = $tested.CpuSeconds
+    $ws = $tested.WorkingSet
+    $pv = $tested.Private
     $result = [ordered]@{
         working_set_mb_min    = Format-Mb (Mb (($ws | Measure-Object -Minimum).Minimum))
         working_set_mb_median = Format-Mb (Mb (Median $ws))
@@ -159,7 +213,7 @@ function Test-Memory {
 
     $forbidden = @(@($modules) + @($modulesAfterPause) | Where-Object { $_ -like 'System.Windows.Forms*' -or $_ -like 'System.Drawing*' } | Select-Object -Unique)
 
-    Write-Host "State: idle and muting. $($samples.Count) samples, every $IntervalSeconds s, after $WarmupSeconds s of warmup."
+    Write-Host "State: idle and muting. $($pv.Count) samples, every $IntervalSeconds s, after $WarmupSeconds s of warmup."
     Write-Host "Devices listened on: $listening. Probe sessions muted: $muted. Watcher CPU over the sampling window: $([Math]::Round($cpuSeconds, 2)) s."
     Write-Host "Working set MB, min / median / max: $($result.working_set_mb_min) / $($result.working_set_mb_median) / $($result.working_set_mb_max)"
     Write-Host "Private MB,     min / median / max: $($result.private_mb_min) / $($result.private_mb_median) / $($result.private_mb_max)"
@@ -174,13 +228,14 @@ function Test-Memory {
         $out = @(
             '# Memory baseline of the watcher, written by .\tools\verify.ps1 -Memory -Record.',
             '# State: idle and muting on the devices below, with the exe run from a scratch folder.',
-            "# The gate for a later build: median private MB within 0.5 of this. The working set is for reading only.",
+            "# The gate for a later build: median private MB within 0.5 of this commit's, built again and run beside it.",
+            "# The numbers below are this commit's alone, for reading, and the gate when it cannot be built.",
             "commit: $sha",
             "exe_sha256_prefix: $exeHash",
             "measured: $((Get-Date).ToString('yyyy-MM-dd HH:mm'))",
             "warmup_seconds: $WarmupSeconds",
             "interval_seconds: $IntervalSeconds",
-            "samples: $($samples.Count)",
+            "samples: $($pv.Count)",
             "devices_listening: $listening",
             "cpu_seconds_over_window: $([Math]::Round($cpuSeconds, 2))",
             "modules_loaded: $($modules.Count)"
@@ -188,15 +243,21 @@ function Test-Memory {
         [IO.File]::WriteAllText($baselinePath, (($out -join "`n") + "`n"))
         Write-Host "Recorded $baselinePath"
     }
-    elseif (Test-Path -LiteralPath $baselinePath) {
-        $base = @{}
-        foreach ($line in [IO.File]::ReadAllLines($baselinePath)) {
-            if ($line -match '^(\w+):\s*(.+)$') { $base[$Matches[1]] = $Matches[2] }
-        }
+    elseif ($base) {
         $inv = [Globalization.CultureInfo]::InvariantCulture
-        $privateDelta = [double]::Parse($result.private_mb_median, $inv) - [double]::Parse($base['private_mb_median'], $inv)
+        $private = [double]::Parse($result.private_mb_median, $inv)
         $wsDelta = [double]::Parse($result.working_set_mb_median, $inv) - [double]::Parse($base['working_set_mb_median'], $inv)
-        Write-Host ("Against the baseline: private median {0:+0.00;-0.00} MB (gate 0.5), working set median {1:+0.00;-0.00} MB (not gated)." -f $privateDelta, $wsDelta)
+        if ($beside) {
+            $besideRun = $runs[1]
+            $privateDelta = $private - (Mb (Median $besideRun.Private))
+            Write-Host ("The baseline's commit $($base['commit']), built again and run beside it: private median {0} MB, watcher CPU {1} s (recorded alone: {2} MB, {3} s)." -f (Format-Mb (Mb (Median $besideRun.Private))), [Math]::Round($besideRun.CpuSeconds, 2), $base['private_mb_median'], $base['cpu_seconds_over_window'])
+            Write-Host ("Against it: private median {0:+0.00;-0.00} MB (gate 0.5). Working set median against the recorded one {1:+0.00;-0.00} MB (not gated)." -f $privateDelta, $wsDelta)
+        }
+        else {
+            $privateDelta = $private - [double]::Parse($base['private_mb_median'], $inv)
+            Write-Host "The baseline's commit $($base['commit']) could not be built again, so this is against its recorded numbers, which other apps' audio sessions during this run can move."
+            Write-Host ("Against the baseline: private median {0:+0.00;-0.00} MB (gate 0.5), working set median {1:+0.00;-0.00} MB (not gated)." -f $privateDelta, $wsDelta)
+        }
         if ($privateDelta -gt 0.5) { Fail "median private memory grew $($privateDelta.ToString('0.00')) MB over the baseline" }
     }
     else {

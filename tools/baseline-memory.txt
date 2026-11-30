@@ -1,6 +1,7 @@
 # Memory baseline of the watcher, written by .\tools\verify.ps1 -Memory -Record.
 # State: idle and muting on the devices below, with the exe run from a scratch folder.
-# The gate for a later build: median private MB within 0.5 of this. The working set is for reading only.
+# The gate for a later build: median private MB within 0.5 of this commit's, built again and run beside it.
+# The numbers below are this commit's alone, for reading, and the gate when it cannot be built.
 commit: e8772f8
 exe_sha256_prefix: C104117B3259
 measured: 2026-11-30 02:17

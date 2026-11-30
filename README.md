@@ -296,7 +296,7 @@ Discord.
 | `.\tools\verify.ps1 -Shots` | The window's pixels for every state, dark and light, at 100% and 150%. |
 | `.\tools\verify.ps1 -Soak` | One window through thousands of snapshots, theme and DPI changes and 40 open and close cycles, failing when GDI or USER objects, private bytes or threads keep growing. |
 | `.\tools\verify.ps1 -Live` | The built exe end to end from a scratch copy: its watcher, its window driven through MSAA, and a silent probe in Discord's place. |
-| `.\tools\verify.ps1 -Memory` | The watcher's private memory against `tools\baseline-memory.txt`, and that it loaded neither WinForms nor System.Drawing. |
+| `.\tools\verify.ps1 -Memory` | The watcher's private memory against that of the commit `tools\baseline-memory.txt` names, built again and run beside it, and that it loaded neither WinForms nor System.Drawing. |
 | `.\tests\core\prove.ps1` | The watcher, pause, the tray, install, upgrade and uninstall in sandbox folders. |
 
 Run one check at a time. Two runs at once on one PC disturb each other's
