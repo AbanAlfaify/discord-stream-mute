@@ -53,6 +53,8 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: a tick while Windows audio fails", WorldPickWhileAudioFails);
             Test("LiveWorld: an app removal while Windows audio fails after the save", WorldRemoveAppWhileAudioFails);
             Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
+            Test("LiveWorld: a failed tick is not shown once settings.txt is fixed", WorldFailedPickOutlivesItsCause);
+            Test("LiveWorld: a refused pause is not shown once the watcher is paused", WorldFailedPauseOutlivesItsCause);
 
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "All " + checks + " checks passed." : failures + " of " + checks + " checks failed.");

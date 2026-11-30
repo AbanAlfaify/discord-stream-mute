@@ -159,5 +159,84 @@ namespace DiscordStreamMute.Tests
                     v.Status.Sub, "and that Discord may still be muted there");
             }
         }
+
+        private static void WorldFailedPickOutlivesItsCause()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            {
+                copy.World.Read();
+                File.WriteAllText(copy.Instance.SettingsPath, "");
+                copy.World.Read();
+                copy.World.Do(Command.Pick("DsmWorld Other Headset (Nowhere)"));
+                Snapshot s = copy.World.Read();
+                True(Failed(s) && s.SettingsProblem != null, "a tick while settings.txt is empty fails: " + Problem(s));
+                s = copy.World.Read();
+                True(Failed(s), "and says so while the file stays empty");
+                copy.Write("device = " + FakeDevice, "app = {app}");
+                WindowView v = copy.Show(out s);
+                True(s.CommandProblem == null, "once the file is fixed the failure is no longer shown: " + Problem(s));
+                Equal("On", v.Status.Eyebrow, "the status is the watcher's again");
+            }
+        }
+
+        private static void WorldFailedPauseOutlivesItsCause()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            using (StandIn watcher = new StandIn(copy.Instance))
+            {
+                watcher.RefusePause = true;
+                Snapshot s = copy.World.Read();
+                Equal(WatcherStatus.Muting, s.Watcher, "the stand-in watcher answers");
+                copy.World.Do(Command.Of(CommandKind.Pause));
+                s = copy.World.Read();
+                True(Failed(s), "a pause Windows refused fails: " + Problem(s));
+                s = copy.World.Read();
+                True(Failed(s), "and says so while the watcher keeps muting");
+                // Paused from a terminal: --pause.
+                watcher.Mode = WatcherMode.Paused;
+                WindowView v = copy.Show(out s);
+                True(s.CommandProblem == null, "once the watcher is paused some other way the failure is no longer shown: " + Problem(s));
+                Equal("Paused. Discord is not muted anywhere.", v.Status.Headline, "the window says Paused");
+            }
+        }
+
+        // A watcher's control window on a thread of this process, answering as told. It shows no tray icon.
+        private sealed class StandIn : IDisposable
+        {
+            public volatile WatcherMode Mode = WatcherMode.Muting;
+            public volatile bool RefusePause;
+            private volatile bool stop;
+            private readonly Thread thread;
+
+            public StandIn(Instance instance)
+            {
+                ManualResetEvent ready = new ManualResetEvent(false);
+                thread = new Thread(delegate()
+                {
+                    ControlWindow control = new ControlWindow(instance, delegate(WatcherRequest request)
+                    {
+                        if (request == WatcherRequest.Pause && !RefusePause) Mode = WatcherMode.Paused;
+                        if (request == WatcherRequest.Resume) Mode = WatcherMode.Muting;
+                        return Mode;
+                    }, delegate { });
+                    ready.Set();
+                    while (!stop)
+                    {
+                        control.Pump();
+                        Thread.Sleep(5);
+                    }
+                    control.Destroy();
+                });
+                thread.IsBackground = true;
+                thread.Start();
+                ready.WaitOne();
+            }
+
+            public void Dispose()
+            {
+                stop = true;
+                thread.Join();
+            }
+        }
     }
 }

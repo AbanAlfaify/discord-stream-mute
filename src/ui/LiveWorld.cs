@@ -14,8 +14,11 @@ namespace DiscordStreamMute
         private readonly Instance instance;
         private readonly string version = Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
 
-        // Stays until the next command.
+        // What the last command did not do, the command, and the facts it is
+        // about as the first read after it found them (see Holds).
         private CommandProblem problem;
+        private Command problemCommand;
+        private string problemFacts;
 
         // The last settings and rows that could be read. They are shown while
         // settings.txt or Windows audio cannot be, so the rows keep their
@@ -38,8 +41,6 @@ namespace DiscordStreamMute
             catch (Exception) { }
 
             s.SettingsProblem = ReadSettings();
-            if (StillCoveredIsOver()) problem = null;
-            s.CommandProblem = problem;
             s.Apps = new List<string>(settings.Apps);
             s.SavedDevices = new List<string>(settings.Devices);
             try
@@ -54,18 +55,58 @@ namespace DiscordStreamMute
                 devices = RowsWithoutAudio();
             }
             s.Devices = devices;
+            if (problem != null && !Holds(s)) problem = null;
+            s.CommandProblem = problem;
             return s;
         }
 
-        // "Still picked" tells the user to take the pattern out of
-        // settings.txt. Once they have, the notice has done its work.
-        private bool StillCoveredIsOver()
+        // A notice stays until the next command, or until a read shows that
+        // what it says is no longer so. The one rule for each kind of notice.
+        private bool Holds(Snapshot s)
         {
-            if (problem == null || problem.Kind != CommandProblemKind.StillCovered) return false;
-            return !problem.Patterns.Exists(delegate(string pattern)
+            switch (problem.Kind)
             {
-                return settings.Devices.Exists(delegate(string saved) { return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase); });
-            });
+                case CommandProblemKind.StillCovered:
+                    // It tells the user to take the pattern out of settings.txt.
+                    return problem.Patterns.Exists(delegate(string pattern)
+                    {
+                        return s.SavedDevices.Exists(delegate(string saved) { return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase); });
+                    });
+                case CommandProblemKind.Failed:
+                    // It says the command changed nothing, and why. Once what the
+                    // command was about, or what it depended on, has changed,
+                    // that is about a window that is gone.
+                    string facts = Facts(problemCommand, s);
+                    if (problemFacts == null) problemFacts = facts;
+                    return facts == problemFacts;
+                default:
+                    // What may still be muted stays so.
+                    return true;
+            }
+        }
+
+        // What a command is about, as a read shows it: what it was to change,
+        // and what it depends on.
+        private static string Facts(Command command, Snapshot s)
+        {
+            string usable = "settings " + (s.SettingsProblem == null) + ", audio " + (s.AudioProblem == null);
+            switch (command.Kind)
+            {
+                case CommandKind.Pick:
+                case CommandKind.Unpick:
+                    return usable + ", picked " + Audio.MatchesAny(s.SavedDevices, command.Text);
+                case CommandKind.AddApp:
+                case CommandKind.RemoveApp:
+                    return usable + ", muted " + s.Apps.Exists(delegate(string app) { return string.Equals(app, command.Text, StringComparison.OrdinalIgnoreCase); });
+                case CommandKind.StartWithWindows:
+                    return "starts with Windows " + s.StartsWithWindows;
+                case CommandKind.OpenLog:
+                    // Nothing a read shows: the notice stays until the next command.
+                    return "";
+                default:
+                    // Pause, Resume and each kind of Try again.
+                    return "watcher " + s.Watcher;
+            }
         }
 
         // Null when settings now holds the file's contents.
@@ -165,6 +206,8 @@ namespace DiscordStreamMute
 
         public void Do(Command command)
         {
+            problemCommand = command;
+            problemFacts = null;
             try { problem = Run(command); }
             catch (Exception ex)
             {

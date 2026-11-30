@@ -133,7 +133,8 @@ namespace DiscordStreamMute
         // Null when settings.txt was readable.
         public string SettingsProblem;
 
-        // Null unless the last command failed.
+        // Null unless the last command did not do what was asked, and no
+        // read since has shown that this is over.
         public CommandProblem CommandProblem;
 
         // Windows' order, then saved patterns that match nothing.
