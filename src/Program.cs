@@ -14,7 +14,7 @@
 //   DiscordStreamMute.exe --install     Install or upgrade without opening the window, and print what was set up.
 //   DiscordStreamMute.exe --window      Open the window of this copy without installing it.
 //   DiscordStreamMute.exe --watch       Run the watcher (this is what the login entry does).
-//   DiscordStreamMute.exe --status      Watcher, login entry, current mute state, recent log.
+//   DiscordStreamMute.exe --status      Watcher, login entry, whether settings.txt can be used, current mute state, recent log.
 //   DiscordStreamMute.exe --list        Every playback device and the apps on it, plus saved devices that are not connected.
 //   DiscordStreamMute.exe --add-device "<name or pattern>"      Pick a device to mute on.
 //   DiscordStreamMute.exe --remove-device "<name or pattern>"   Unpick it and unmute the apps on it once.

@@ -375,7 +375,7 @@ namespace DiscordStreamMute
             o.AppendLine("  --install     Install or upgrade without opening the window, and print what was set up.");
             o.AppendLine("  --window      Open the window of this copy without installing it.");
             o.AppendLine("  --watch       Run the watcher. This is what the login entry does.");
-            o.AppendLine("  --status      Watcher, login entry, current mute state, recent log.");
+            o.AppendLine("  --status      Watcher, login entry, whether settings.txt can be used, current mute state, recent log.");
             o.AppendLine("  --list        Every playback device and the apps on it, plus saved devices that are not connected.");
             o.AppendLine("  --add-device \"<name or pattern>\"      Pick a device to mute on.");
             o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it and unmute the apps on it once.");
