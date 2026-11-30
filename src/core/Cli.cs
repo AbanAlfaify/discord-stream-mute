@@ -58,7 +58,7 @@ namespace DiscordStreamMute
                             exitCode = 1;
                             break;
                         }
-                        if (WatcherLink.Send(WatcherRequest.Query) == WatcherStatus.Paused)
+                        if (WatcherLink.Send(WatcherRequest.Query) == WatcherStatus.Paused && WatcherActsOn(a.Devices))
                         {
                             output.AppendLine("Warning: the watcher is paused and may unmute Discord again. Use --resume first.");
                         }
@@ -71,7 +71,8 @@ namespace DiscordStreamMute
                             exitCode = 1;
                             break;
                         }
-                        if (WatcherMutesAgain(a.Devices))
+                        WatcherStatus watcher = WatcherLink.Send(WatcherRequest.Query);
+                        if (watcher != WatcherStatus.NotRunning && watcher != WatcherStatus.Paused && WatcherActsOn(a.Devices))
                         {
                             output.AppendLine("Warning: the watcher is running and will mute Discord again within seconds. Use --pause or --stop first.");
                         }
@@ -159,12 +160,13 @@ namespace DiscordStreamMute
             }
         }
 
-        // False for devices given with --device that nothing saved covers:
-        // the watcher does not mute those, so it will not undo the unmute.
-        private static bool WatcherMutesAgain(List<string> oneRunDevices)
+        // Whether the watcher acts on a device of this run: one settings.txt
+        // picks. Muting, it mutes there and undoes --unmute. Paused, it
+        // unmutes there and may undo --once. False for devices given with
+        // --device that nothing saved covers. Whether it let a device go, and
+        // so unmutes there, is not known here.
+        private static bool WatcherActsOn(List<string> oneRunDevices)
         {
-            WatcherStatus status = WatcherLink.Send(WatcherRequest.Query);
-            if (status == WatcherStatus.NotRunning || status == WatcherStatus.Paused) return false;
             if (oneRunDevices.Count == 0) return true;
 
             Settings saved;

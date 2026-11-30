@@ -325,6 +325,8 @@ function Scenario-Watcher([string]$device) {
     $out = Run $exe @('--pause')
     $state = Probe-State $dir
     Check '--pause again while paused unmutes what --once muted, and is still one pause' ((First-Line $out) -match '^Paused\.' -and $state -eq 'NOT muted' -and (Log-Count $dir '  Paused\.') -eq 1) ((First-Line $out) + "; probe $state; 'Paused.' lines in the log: $(Log-Count $dir '  Paused\.')")
+    $out = Run $exe @('--once', '--device', 'Made Up Headset')
+    Check '--once during a pause on a device that settings.txt does not pick does not warn about the paused watcher' ($out -notmatch 'Warning' -and $out -match '(?m)^Made Up Headset\s+\(not connected\)') (First-Line $out)
 
     $out = Run $exe @('--resume')
     $state = Probe-State $dir
