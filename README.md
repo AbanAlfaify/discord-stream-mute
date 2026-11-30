@@ -14,21 +14,63 @@ This tool applies the mute automatically.
 
 ## What it does
 
-- Starts hidden at login. No window, about 8 MB of RAM.
-- Mutes the `Discord` process on the playback devices you pick. Until you pick
-  others, that is:
-  - `Elgato Wave:XLR (Elgato Virtual Audio)`
-  - `Headphones (Elgato Wave:XLR)`
-  - `Headphones (Arctis Nova Pro Wireless)`
-- Every device is optional. One that is unplugged or switched off is skipped,
-  and picked up again within about 5 seconds of coming back.
-- Follows edits to its settings while it runs. Picking or unpicking a device
-  takes effect within a second, with no restart.
-- Windows notifies it the moment an app opens audio on one of those devices, so
-  it reacts within milliseconds and sits idle in between. A safety scan every
-  5 seconds catches anything that was not announced.
-- It leaves every other device alone, including Wave Link's `Voice chat`
-  channel, so voice chat itself is not affected.
+- A window lets you pick the playback devices and shows whether muting works.
+  Open it from the Start menu.
+- A watcher does the muting. It starts hidden at login and keeps running after
+  you close the window.
+- The watcher mutes the `Discord` process on the devices you pick. A fresh
+  install has nothing picked.
+- Every device is optional. The watcher skips a device that is unplugged or
+  switched off, and mutes on it again within about 5 seconds of its return.
+- A pick or unpick takes effect within a second, with no restart.
+- Windows notifies the watcher the moment an app opens audio on a picked
+  device, so it reacts within milliseconds and sits idle in between. A safety
+  scan every 5 seconds catches anything that was not announced.
+- The watcher leaves every other device alone, including Wave Link's
+  `Voice chat` channel, so voice chat itself is not affected.
+
+The watcher is the only part that runs all the time. Measured with
+`.\tools\verify.ps1 -Memory`, idle and muting on three devices, it holds
+13.6 MB of private memory and 7.6 MB of working set, the number Task Manager
+shows. The working set rises to about 10 MB once it has had new audio sessions
+to mute. The window is a second process of the same exe. Open and left alone
+it holds 49 MB of working set, and nothing after you close it.
+
+## The window
+
+The top of the window states one of five things, each with one sentence and,
+where there is something to do, one button.
+
+| Status | Meaning | Button |
+|---|---|---|
+| On | Discord stays muted on the picked devices that are connected. | Pause muting |
+| Not set up | No device is picked yet. | |
+| Paused | You paused muting. Discord is not muted anywhere until you resume or sign in again. | Resume muting |
+| Not working | The watcher has not been able to mute for about 10 seconds, is not running, or does not answer. | Try again, or Start muting |
+| Check this | Something needs a decision, such as `Voice chat` being picked, or a device that a pattern in `settings.txt` still covers. | Depends on the case |
+
+Below the status, "Where should Discord stay muted?" lists the playback
+devices. Tick a device to pick it. Each row shows what Windows reports for
+Discord on that device right now, such as Muted, Not muted, Paused, Not
+connected, or No Discord audio. The picked devices and the devices Discord
+plays on come first. **Show all playback devices** opens the rest, grouped by
+adapter.
+
+Under the list:
+
+- **Apps to mute** lists the process names the watcher mutes. **Add app** adds
+  one, and the button beside a name removes it. The first name has no
+  button.
+- **Start with Windows** turns the login entry on or off.
+- **Open log** opens the watcher's log.
+
+While muting is paused or not working, the watcher also shows an icon in the
+notification area. Its menu has Resume muting or Try again, Open Discord
+Stream Mute, and Quit, and Open log when muting is not working. The icon is
+gone while muting works.
+
+Opening the window twice brings the first one forward. Closing it stops
+nothing.
 
 ## Install
 
@@ -40,17 +82,22 @@ Windows SmartScreen shows "Windows protected your PC" because the exe is not
 signed. Click More info, then Run anyway.
 
 The exe copies itself to `%LOCALAPPDATA%\DiscordStreamMute`, adds a
-`Discord Stream Mute` shortcut to the Startup folder, starts the watcher, and
-shows which devices it mutes Discord on. The downloaded copy can be deleted
-afterwards.
+`Discord Stream Mute` entry to the Start menu and a shortcut to the Startup
+folder, starts the watcher, and opens the window. You can delete the
+downloaded copy afterwards.
+
+To upgrade, download the new exe and double-click it. An upgrade keeps your
+devices, your apps, and your choice for Start with Windows. That includes an
+upgrade from version 1.1, which had its three devices built in.
 
 From source, run `.\build.ps1 -Install`. Nothing needs to be installed first,
 because the C# compiler it uses ships with Windows.
 
 ## Commands
 
-The exe has no window. In a terminal, end the commands that print something
-with `| Out-Host`.
+Everything the window does can also be done in a terminal. The exe is a
+windowed program, so in PowerShell end the commands that print something with
+`| Out-Host`.
 
 | Command | What it does |
 |---|---|
@@ -62,10 +109,10 @@ with `| Out-Host`.
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
 | `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. A pattern must be written exactly as it is saved. |
-| `--pause` | Unmute Discord on the picked devices and stop muting until `--resume` or the next sign-in. A tray icon shows while it is paused. |
+| `--pause` | Unmute Discord on the picked devices and stop muting until `--resume` or the next sign-in. A tray icon shows while it is paused. If Windows leaves something muted, muting goes on and the command says so. |
 | `--resume` | Mute again after `--pause`. |
 | `--once` | Mute once and exit. |
-| `--stop` | Stop the watcher until the next login. |
+| `--stop` | Stop the watcher until the next login. A watcher that was started as administrator needs an administrator terminal. |
 | `--unmute` | Unmute Discord on the target devices. Use `--pause` or `--stop` first. |
 | `--uninstall` | Stop the watcher, unmute Discord on the picked devices, and remove the login entry, the Start menu entry and the installed files. |
 
@@ -79,12 +126,13 @@ Check on the installed copy:
 & "$env:LOCALAPPDATA\DiscordStreamMute\DiscordStreamMute.exe" --status | Out-Host
 ```
 
-## Choosing the devices and apps
+## settings.txt
 
-What gets muted is saved in `settings.txt` next to the exe, which is
+The picks are saved in `settings.txt` next to the exe, which is
 `%LOCALAPPDATA%\DiscordStreamMute\settings.txt` for the installed copy. The
-first run writes it from the built-in defaults, so nothing changes until you
-edit it. The running watcher applies a change within a second.
+window and the commands write it, and you can edit it by hand. The running
+watcher applies a change within a second, and the window shows it within
+another.
 
 ```
 # Lines starting with # are comments.
@@ -93,24 +141,26 @@ device = Elgato Wave:XLR (Elgato Virtual Audio)
 app = Discord
 ```
 
-- `device` is a playback device name as `--list` shows it. Windows puts a
-  counter such as `2- ` into some names and changes it later, so the program
-  leaves the counter out everywhere: Windows' `Headphones (2- Elgato Wave:XLR)`
-  is `Headphones (Elgato Wave:XLR)` here. A name you write with its counter
-  still works.
+- `device` is a playback device name as the window and `--list` show it.
+  Windows puts a counter such as `2- ` into some names and changes it later,
+  so the program leaves the counter out everywhere: Windows'
+  `Headphones (2- Elgato Wave:XLR)` is `Headphones (Elgato Wave:XLR)` here. A
+  name you write with its counter still works.
 - A `device` line can also be a pattern, where `*` is any run of characters
   and `?` is one. `Headphones (*)` picks every device that Windows calls
-  headphones.
+  headphones. Only a hand edit or `--add-device` saves a pattern. The window
+  saves full names.
 - `app` is a process name without `.exe`.
 - A line that is not `device = ...` or `app = ...` is ignored, and the watcher
   logs it. A file that is empty, locked, half-written or deleted is not
-  applied: the watcher keeps the last good settings and logs why.
-- The program rewrites the whole file when you pick or unpick a device, so
-  comments you add by hand are lost then.
+  applied: the watcher keeps the last good settings and logs why, and the
+  window says that the settings file cannot be used.
+- The program rewrites the whole file when you pick or unpick, so comments you
+  add by hand are lost then.
 
-To pick without editing the file, use the commands. `--add-device` saves the
-name and does nothing for a device that is already picked. Commands that run
-at the same time do not lose each other's changes.
+A new file holds only `app = Discord`. Writers that run at the same time, such
+as a tick in the window and a command in a terminal, do not lose each other's
+changes.
 
 ```powershell
 .\DiscordStreamMute.exe --list | Out-Host
@@ -120,24 +170,26 @@ at the same time do not lose each other's changes.
 
 Unpicking a device unmutes Discord on it once. The watcher only ever mutes, so
 a device you removed is not left muted. If the watcher is stuck for 15 seconds
-while you unpick, the command warns that the mute may come back once.
+while you unpick, the window and the command warn that the mute may come back
+once.
 
-`--remove-device` with a device name removes that name and every pattern that
-covers only that device. A pattern that also covers another connected device
-stays, and the command says the device is still picked and names the pattern.
-Edit `settings.txt` to change such a pattern, or remove the whole pattern by
-giving its exact text to `--remove-device`.
+`--remove-device` follows one rule, and so does unticking a row. With a device
+name, it removes that name and every saved pattern that covers no other
+connected device. A pattern that also covers another connected device stays,
+the device stays picked, and the command names the pattern. If the device is
+not connected and such a pattern covers it, nothing is removed. With a
+pattern, only the saved entry with exactly that text goes. A pattern that
+besides the named device covers only unplugged devices is removed too.
 
-`--list` shows every active playback device. A saved device that is unplugged
-shows as `(saved, not connected)` so it can still be removed. `--status` shows
-it too. Endpoints Windows lists as unplugged or disabled are not shown until
-they are active again.
+The window and `--list` show every active playback device. A saved device that
+is unplugged stays in the list as not connected, so you can still unpick it.
+Endpoints Windows lists as unplugged or disabled are not shown until they are
+active again.
 
-On another PC, without editing the file, this saves the targets at install.
-Both options repeat. Installing again keeps the picks unless you pass them.
-That includes an install from version 1.1.0, which kept them in the login
-entry. If `settings.txt` cannot be read, the install stops before it changes
-anything, and a running watcher keeps running.
+To save the picks at install without the window, pass them. Both options
+repeat. An install without them keeps the saved picks. If `settings.txt`
+cannot be read, the install stops before it changes anything, and a running
+watcher keeps running.
 
 ```powershell
 .\DiscordStreamMute.exe --install --device "Headphones (*My Headset)" --app Discord
@@ -146,30 +198,60 @@ anything, and a running watcher keeps running.
 `--list`, `--once`, `--unmute` and `--status` also take `--device` and `--app`,
 and then use them for that run only.
 
+## Watch out
+
+This assumes Discord's own output device is Wave Link's `Voice chat` channel.
+If Discord is ever pointed straight at one of the picked devices, for example
+the Arctis, the watcher mutes voice chat itself. Pause muting first in that
+case.
+
+For the same reason, do not pick `Voice chat (Elgato Virtual Audio)`. With it
+picked you no longer hear the call. The window marks that device and turns to
+"Check this" when it is picked, `--list` marks it, and `--add-device` warns.
+
+A pause never survives a sign-in. After a restart the watcher is muting again,
+whatever it was doing before.
+
+## How it works
+
+One exe runs as two processes. The watcher (`--watch`) talks to the Windows
+Core Audio API directly through COM: `IMMDeviceEnumerator` to find the
+playback devices, `IAudioSessionManager2` and `IAudioSessionNotification` to
+hear about new audio sessions, and `ISimpleAudioVolume` to mute them. It owns
+the pause, the tray icon and a hidden control window that answers the window
+and the commands. It never loads WinForms, and the build fails if the code
+under `src\core` refers to it.
+
+The window (`src\ui`) is WinForms. It reads `settings.txt` and the audio
+sessions itself once a second, so a row shows what Windows reports and not
+what the watcher believes.
+
+There are no dependencies beyond the .NET Framework that is part of Windows 10
+and 11.
+
+## Checking a build
+
+`.\build.ps1` builds the exe. `.\build.ps1 -Test` also builds the test exes.
+Each check below exits with a code other than 0 when it fails. None opens a
+window on a screen or takes focus, and none changes the installed copy or
+Discord.
+
+| Check | What it proves |
+|---|---|
+| `.\tools\verify.ps1 -Unit` | Every status sentence, row state and button, from fixtures. |
+| `.\tools\verify.ps1 -Shots` | The window's pixels for every state, dark and light, at 100% and 150%. |
+| `.\tools\verify.ps1 -Live` | The built exe end to end from a scratch copy: its watcher, its window driven through MSAA, and a silent probe in Discord's place. |
+| `.\tools\verify.ps1 -Memory` | The watcher's private memory against `tools\baseline-memory.txt`, and that it loaded neither WinForms nor System.Drawing. |
+| `.\tests\core\prove.ps1` | The watcher, pause, the tray, install, upgrade and uninstall in sandbox folders. |
+
+Run one check at a time. Two runs at once on one PC disturb each other's
+timing.
+
 ## Publishing a release
 
 Bump the version in `src/Program.cs`, commit, push, then run
 `.\build.ps1 -Release`. It builds the exe and publishes it as a GitHub release.
 
-## Watch out
-
-This assumes Discord's own output device is Wave Link's `Voice chat` channel.
-If Discord is ever pointed straight at one of the target devices, for example
-the Arctis, the watcher mutes voice chat itself. Run `--stop` first in that
-case.
-
-For the same reason, do not pick `Voice chat (Elgato Virtual Audio)`. With it
-picked you no longer hear the call. `--list` marks that device, and
-`--add-device` warns when you pick it.
-
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-## How it works
-
-It talks to the Windows Core Audio API directly through COM:
-`IMMDeviceEnumerator` to find the playback devices, `IAudioSessionManager2` and
-`IAudioSessionNotification` to hear about new audio sessions, and
-`ISimpleAudioVolume` to mute them. There are no dependencies beyond the .NET
-Framework that is part of Windows 10 and 11.

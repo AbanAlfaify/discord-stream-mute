@@ -46,12 +46,13 @@ namespace DiscordStreamMute.Tests
         [STAThread]
         private static int Main(string[] args)
         {
-            if (args.Length != 1 || !File.Exists(Path.Combine(args[0], App.Name + ".exe")))
+            if (args.Length == 0 || !File.Exists(Path.Combine(args[0], App.Name + ".exe")))
             {
-                Console.WriteLine("DiscordStreamMute.Live.exe <folder holding a copy of the exe>. Run it through tools\\verify.ps1 -Live.");
+                Console.WriteLine("DiscordStreamMute.Live.exe <folder holding a copy of the exe> [idle <seconds>]. Run it through tools\\verify.ps1 -Live.");
                 return 2;
             }
             LiveDriver driver = new LiveDriver(Path.GetFullPath(args[0]));
+            if (args.Length == 3 && args[1] == "idle") return driver.Idle(int.Parse(args[2]));
             Outside before = Outside.Read();
             Console.WriteLine("Scratch copy: " + driver.folder + " (scope " + driver.copy.Scope + ")");
             Console.WriteLine("Before: " + before);
@@ -71,6 +72,31 @@ namespace DiscordStreamMute.Tests
             Console.WriteLine();
             Console.WriteLine(driver.failures == 0 ? "Live: every check held." : "Live: " + driver.failures + " check(s) FAILED.");
             return driver.failures == 0 ? 0 : 1;
+        }
+
+        // The window's memory while nobody touches it: the scenarios read
+        // its controls through MSAA fifty times a second, which the window
+        // pays for. Prints a sample every 10 s.
+        private int Idle(int seconds)
+        {
+            try
+            {
+                windowProcess = Launch(copy.ExePath, out window);
+                guard.Watch(window.Hwnd, windowProcess.Id, copy);
+                for (int waited = 0; waited <= seconds; waited += 10)
+                {
+                    if (waited > 0) Thread.Sleep(10 * Second);
+                    if (guard.Tripped) return 1;
+                    windowProcess.Refresh();
+                    Console.WriteLine("open for " + waited + " s: working set " + (windowProcess.WorkingSet64 / 1048576.0).ToString("0.0") + " MB, private "
+                        + (windowProcess.PrivateMemorySize64 / 1048576.0).ToString("0.0") + " MB");
+                }
+                Win.PostMessage(window.Hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                windowProcess.WaitForExit(5 * Second);
+            }
+            finally { Stop(); }
+            guard.Report(this);
+            return failures == 0 ? 0 : 1;
         }
 
         private LiveDriver(string folder)
