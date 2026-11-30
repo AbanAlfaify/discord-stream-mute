@@ -7,8 +7,9 @@ not send voice chat and my mic back to the people watching.
 
 My audio runs through Elgato Wave Link 3 with a Wave:XLR. When I share my
 screen on Discord, friends hear themselves and my mic. Muting Discord on the
-headphone playback devices in the Windows volume mixer fixes it, but that mute
-is gone after every restart, so it had to be redone by hand every day.
+headphone playback devices in the Windows volume mixer fixes it, but Windows
+keeps that mute only for the Discord exe it was set on, and each Discord
+update installs a new one, so it had to be redone by hand again and again.
 
 This tool applies the mute automatically.
 
@@ -91,8 +92,10 @@ downloaded copy afterwards.
 
 To upgrade, download the new exe and double-click it. An upgrade keeps your
 devices and your apps, also from version 1.1, which had its three devices
-built in. It keeps your choice for Start with Windows too, unless the Start
-menu entry was deleted while Start with Windows was off. Such an install
+built in. It keeps your choice for Start with Windows too. The install counts
+as an upgrade when it finds the installed exe and either its Start menu entry
+or its Startup shortcut. Start with Windows turned off in the window removes
+the Startup shortcut, so with the Start menu entry gone as well, the install
 counts as a first one and turns Start with Windows on.
 
 From source, run `.\build.ps1 -Install`. Nothing needs to be installed first,
@@ -113,14 +116,14 @@ PowerShell end the commands that print something with `| Out-Host`.
 | `--window` | Open the window of this copy without installing it. |
 | `--watch` | Run the watcher. This is what the login entry does. |
 | `--status` | Whether the watcher is muting, paused, not working, not responding or not running, then the login entry, whether `settings.txt` can be used, current mute state and recent log. |
-| `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
+| `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. While `settings.txt` cannot be used, nothing is marked. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
 | `--remove-device "<name or pattern>"` | Unpick a device and unmute Discord where it plays on it now. A running watcher also ends the mute Windows keeps there, as [settings.txt](#settingstxt) says. A pattern must be written exactly as it is saved. |
 | `--pause` | Unmute Discord on the picked devices and keep it unmuted there, also in a session that opens during the pause, until `--resume` or the next sign-in. A tray icon shows while it is paused. If Windows leaves something muted, muting goes on and the command says so. |
 | `--resume` | Mute again after `--pause`. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. A watcher that was started as administrator needs an administrator terminal. |
-| `--unmute` | Unmute Discord on the target devices. Use `--pause` or `--stop` first. |
+| `--unmute` | Unmute Discord where it plays on the target devices. Use `--pause` or `--stop` first. |
 | `--uninstall` | Stop the watcher, unmute Discord where it plays on the picked devices, and remove the login entry, the Start menu entry and the installed files. Where Discord is not playing, a mute Windows keeps stays, as [settings.txt](#settingstxt) says. |
 
 Every command acts on the copy it is run from: that copy's `settings.txt` and
