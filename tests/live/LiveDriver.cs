@@ -231,7 +231,7 @@ namespace DiscordStreamMute.Tests
             ms = Until(delegate { return Watcher() == WatcherStatus.Failing; }, 25 * Second);
             ui = Until(delegate { return Status().StartsWith("Not working. The Windows audio service is not responding.") && Has(AccRole.PushButton, "Try again"); }, 3 * Second);
             tray = Until(delegate { return Logged("Tray icon shown \\(not working\\)") > 0; }, 3 * Second);
-            Check("three failed passes in a row turn the window to Not working with Try again, and the tray icon is up per the log",
+            Check("passes that fail for about ten seconds turn the window to Not working with Try again, and the tray icon is up per the log",
                 ms >= 0 && ui >= 0 && ui < 2 * Second && tray >= 0,
                 "failing after " + ms + " ms; window " + ui + " ms later: " + Status() + "\nlog: " + LastLogged("Not working|Tray icon shown"));
             File.Delete(flag);
