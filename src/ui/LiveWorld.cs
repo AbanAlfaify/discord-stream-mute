@@ -74,16 +74,20 @@ namespace DiscordStreamMute
                     {
                         return s.SavedDevices.Exists(delegate(string saved) { return string.Equals(saved, pattern, StringComparison.OrdinalIgnoreCase); });
                     });
-                case CommandProblemKind.NotUnmuted:
                 case CommandProblemKind.WatcherBusy:
+                    // It says a pass on the old settings may still mute what
+                    // was unpicked or removed. Picked or listed again, it is
+                    // over. Not muted there proves nothing: the unmute ran,
+                    // and that pass may mute after it.
+                    return !PickedAgain(s);
+                case CommandProblemKind.NotUnmuted:
                     // It says that what was unpicked or removed may still be
                     // muted. Picked or listed again, or not muted there now,
                     // it is over.
-                    if (problem.App != null) return !Listed(s.Apps, problem.App);
-                    return !Audio.MatchesAny(s.SavedDevices, problem.Device) && !s.Devices.Exists(delegate(DeviceSnapshot row)
+                    return !PickedAgain(s) && !(problem.Device != null && s.Devices.Exists(delegate(DeviceSnapshot row)
                     {
                         return string.Equals(row.PickName, problem.Device, StringComparison.OrdinalIgnoreCase) && row.Audio == DiscordAudio.NotMuted;
-                    });
+                    }));
                 case CommandProblemKind.NotEnded:
                     // It is about the watcher: it holds while the watcher's
                     // status is the one the first read found.
@@ -140,6 +144,12 @@ namespace DiscordStreamMute
                     // Pause, Resume and each kind of Try again.
                     return "watcher " + s.Watcher;
             }
+        }
+
+        // The device or app of an unpick or removal is saved again.
+        private bool PickedAgain(Snapshot s)
+        {
+            return problem.App != null ? Listed(s.Apps, problem.App) : Audio.MatchesAny(s.SavedDevices, problem.Device);
         }
 
         private static bool Listed(List<string> apps, string app)
