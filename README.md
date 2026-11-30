@@ -152,9 +152,17 @@ app = Discord
   saves full names.
 - `app` is a process name without `.exe`.
 - A line that is not `device = ...` or `app = ...` is ignored, and the watcher
-  logs it. A file that is empty, locked, half-written or deleted is not
-  applied: the watcher keeps the last good settings and logs why, and the
-  window says that the settings file cannot be used.
+  logs it. A file that is empty, cannot be read, or has been deleted is not
+  applied: a running watcher keeps muting on the last good settings and logs
+  why, and the window says that the settings file cannot be used. A pick or
+  app change fails until an empty or unreadable file is fixed or deleted.
+  After a delete, the next pick or app change starts a new file with nothing
+  else picked, and so does the watcher the next time it starts. Reading the
+  file never writes it, so the window, `--status` and `--list` leave a
+  deleted file deleted.
+- A device that drops out of the file this way, or by a hand edit, is not
+  unmuted. Discord stays muted on it until Discord restarts, or until you
+  tick and untick it in the window.
 - The program rewrites the whole file when you pick or unpick, so comments you
   add by hand are lost then.
 

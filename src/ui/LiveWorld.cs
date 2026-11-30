@@ -110,21 +110,22 @@ namespace DiscordStreamMute
             }
         }
 
-        // Null when settings now holds the file's contents.
+        // Null when settings now holds the file's contents. Never writes: a
+        // file that is missing, empty or cannot be read keeps the last
+        // settings, as the watcher does, and the problem says why. The first
+        // pick or app change starts a new file.
         private string ReadSettings()
         {
             try
             {
-                if (!File.Exists(instance.SettingsPath))
-                {
-                    settings = SettingsFile.Load(instance);
-                    return null;
-                }
                 Settings read;
                 string why;
-                if (!SettingsFile.TryRead(instance.SettingsPath, out read, out why)) return why + ". " + SettingsFile.FixHint;
-                settings = read;
-                return null;
+                if (SettingsFile.TryRead(instance.SettingsPath, out read, out why))
+                {
+                    settings = read;
+                    return null;
+                }
+                return why + ". " + (File.Exists(instance.SettingsPath) ? SettingsFile.FixHint : SettingsFile.MissingHint);
             }
             catch (Exception ex) { return ex.Message; }
         }

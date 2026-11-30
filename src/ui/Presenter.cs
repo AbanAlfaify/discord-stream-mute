@@ -458,8 +458,11 @@ namespace DiscordStreamMute
                     : n == 1 ? "Your playback device will be muted again when you resume, or the next time you sign in."
                     : "Your " + n + " playback devices will be muted again when you resume, or the next time you sign in.",
                     resume, null, null);
+            // A deleted settings.txt, or one edited by hand, can leave Discord
+            // muted where nothing is picked any more.
+            bool stillMuted = rows.Exists(delegate(Row r) { return r.Connected && r.Device.Audio == DiscordAudio.Muted; });
             if (n == 0)
-                return View(StatusKind.NotSetUp, "Not set up", "Nothing is muted yet.",
+                return View(StatusKind.NotSetUp, "Not set up", stillMuted ? "No playback device is picked." : "Nothing is muted yet.",
                     "Pick the playback devices your stream captures, usually your headphones. Discord stays muted on them from then on.", null, null, null);
             if (voice.Count > 0)
             {

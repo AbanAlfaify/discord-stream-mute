@@ -54,6 +54,9 @@ namespace DiscordStreamMute
         // Follows the reason a file cannot be used.
         public const string FixHint = "Fix it, or delete it to start again with nothing picked.";
 
+        // Follows "settings.txt does not exist".
+        public const string MissingHint = "Put it back, or pick a device to start a new one with nothing else picked.";
+
         // Nothing is picked until the user picks it.
         public static Settings Defaults()
         {
@@ -62,11 +65,13 @@ namespace DiscordStreamMute
             return settings;
         }
 
-        // A missing file is created from the defaults. A file that exists but
-        // cannot be used throws, so nothing is overwritten by mistake.
+        // For a command that only reads. A missing file reads as the defaults
+        // and is not written: a running watcher keeps muting on what it last
+        // read, and a new file would make it drop that. A file that exists
+        // but cannot be used throws.
         public static Settings Load(Instance instance)
         {
-            if (!File.Exists(instance.SettingsPath)) return Update(instance, delegate(Settings created) { });
+            if (!File.Exists(instance.SettingsPath)) return Defaults();
             return Read(instance.SettingsPath);
         }
 
@@ -254,7 +259,8 @@ namespace DiscordStreamMute
             string problem = null;
             try
             {
-                if (!File.Exists(FilePath)) read = SettingsFile.Load(instance);
+                // A watcher that starts with no file starts one, with nothing picked.
+                if (!File.Exists(FilePath)) read = SettingsFile.Update(instance, delegate(Settings created) { });
                 else SettingsFile.TryRead(FilePath, out read, out problem);
             }
             catch (Exception ex) { problem = ex.Message; }

@@ -248,6 +248,43 @@ namespace DiscordStreamMute.Tests
             }
         }
 
+        private static void WorldDeletedSettings()
+        {
+            using (ScratchCopy copy = new ScratchCopy("device = " + FakeDevice, "app = {app}"))
+            {
+                Snapshot s = copy.World.Read();
+                File.Delete(copy.Instance.SettingsPath);
+                s = copy.World.Read();
+                Equal("no file", copy.Saved(), "reading never writes settings.txt");
+                Equal("settings.txt does not exist. Put it back, or pick a device to start a new one with nothing else picked.", s.SettingsProblem, "a deleted file is reported");
+                Equal(FakeDevice, string.Join(" | ", s.SavedDevices.ToArray()), "the rows keep the picks the window last read, as the watcher keeps them");
+                WindowView v = copy.Show(out s);
+                Equal("The settings file cannot be used.", v.Status.Headline, "the window never says Nothing is muted for a deleted file");
+
+                copy.World.Do(Command.Pick("DsmWorld Other Headset (Nowhere)"));
+                s = copy.World.Read();
+                Equal("device = DsmWorld Other Headset (Nowhere) / app = Discord", copy.Saved(), "a tick starts a new file with nothing else picked");
+                True(s.SettingsProblem == null, "and the problem goes with it");
+            }
+            using (ScratchCopy copy = new ScratchCopy())
+            {
+                Snapshot s = copy.World.Read();
+                Equal("no file", copy.Saved(), "a window opened with no settings.txt does not write one");
+                True(s.SettingsProblem != null, "and says the file does not exist");
+            }
+        }
+
+        // A deleted settings.txt, or one edited by hand, can leave Discord muted where nothing is picked now.
+        private static void NothingPickedWhileMuted()
+        {
+            FixtureWorld world = FixtureWorld.Create("first-run");
+            Find(world, FixtureWorld.HeadphonesXlr).Audio = DiscordAudio.Muted;
+            WindowView v = Show(world, new RowLedger(), false);
+            Status(v, "Not set up", "No playback device is picked.",
+                "Pick the playback devices your stream captures, usually your headphones. Discord stays muted on them from then on.", null, null, null);
+            Equal("Nothing is muted yet.", Show("first-run").Status.Headline, "with nothing muted anywhere, the first run reads as before");
+        }
+
         // A watcher's control window on a thread of this process, answering as told. It shows no tray icon.
         private sealed class StandIn : IDisposable
         {

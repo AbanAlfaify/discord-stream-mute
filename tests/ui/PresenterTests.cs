@@ -50,6 +50,7 @@ namespace DiscordStreamMute.Tests
             Test("closing runs a command clicked during a Read", PumpCloseRunsQueued);
             Test("closing waits for a running command and the ones behind it", PumpCloseWaitsForRunningCommand);
             Test("a double click on a status button runs once", PumpDropsDoubleClick);
+            Test("nothing picked while Discord is still muted somewhere", NothingPickedWhileMuted);
             Test("LiveWorld: a tick while Windows audio fails", WorldPickWhileAudioFails);
             Test("LiveWorld: an app removal while Windows audio fails after the save", WorldRemoveAppWhileAudioFails);
             Test("LiveWorld: an unpick while Windows audio fails after the save", WorldUnpickWhileAudioFails);
@@ -57,6 +58,7 @@ namespace DiscordStreamMute.Tests
             Test("LiveWorld: a refused pause is not shown once the watcher is paused", WorldFailedPauseOutlivesItsCause);
             Test("LiveWorld: a saved wildcard when audio fails on the first read", WorldWildcardWhileAudioFailsAtOpen);
             Test("LiveWorld: Try again on a watcher it cannot end", WorldWatcherThatCannotBeEnded);
+            Test("LiveWorld: settings.txt deleted while the window is open", WorldDeletedSettings);
 
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "All " + checks + " checks passed." : failures + " of " + checks + " checks failed.");
