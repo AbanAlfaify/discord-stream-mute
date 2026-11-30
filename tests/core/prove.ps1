@@ -626,9 +626,17 @@ function Scenario-Edges([string]$device) {
     $since = @(Log-Lines $dir | Select-Object -Skip $before)
     $passes = @($since | Where-Object { $_ -match 'Pass \[' })
     $notWorking = $since | Where-Object { $_ -match 'Not working: ' } | Select-Object -First 1
-    $burst = @($passes | Where-Object { ((Log-Time $_) - (Log-Time $passes[0])).TotalMilliseconds -lt 1500 }).Count
-    $took = if ($notWorking -and $passes) { [int]((Log-Time $notWorking) - (Log-Time $passes[0])).TotalMilliseconds } else { -1 }
-    Check 'three failed passes within a second do not make it not working: that takes about 9 s of failing' ($burst -ge 3 -and $took -ge 9000 -and $took -lt 17000) "$burst failed passes in the first 1.5 s; not working $took ms after the first: $notWorking"
+    # From the pass for the probe's session: one an app's session event started before it is not one of its burst.
+    # Another app's session event inside the burst adds passes of its own, and then this proves nothing.
+    $events = @($passes | Where-Object { $_ -match 'Pass \[session event\]' -and (Log-Time $_) -ge $second.StartTime })
+    $start = if ($events) { Log-Time $events[0] } else { $null }
+    $burst = if ($start) { @($passes | Where-Object { $at = ((Log-Time $_) - $start).TotalMilliseconds; $at -ge 0 -and $at -lt 1500 }).Count } else { 0 }
+    $others = if ($start) { @($events | Select-Object -Skip 1 | Where-Object { ((Log-Time $_) - $start).TotalMilliseconds -lt 1500 }) } else { @() }
+    $took = if ($notWorking -and $start) { [int]((Log-Time $notWorking) - $start).TotalMilliseconds } else { -1 }
+    $said = if (-not $start) { "not checked: no pass for a session event after the probe started; $($passes.Count) passes" }
+        elseif ($others.Count -gt 0) { "not checked: another app's session event started a pass inside the burst: $($others[0])" }
+        else { "$burst failed passes in the 1.5 s from the probe's session event; not working $took ms after it: $notWorking" }
+    Check 'three failed passes within a second do not make it not working: that takes about 9 s of failing' ($start -and $others.Count -eq 0 -and $burst -ge 3 -and $took -ge 9000 -and $took -lt 17000) $said
 
     $answer = Tests $dir @('send', 'pause')
     $said = First-Line (Run $exe @('--pause'))
