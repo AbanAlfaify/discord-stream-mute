@@ -291,8 +291,9 @@ namespace DiscordStreamMute
                             }
                             else if (action == ActionUnmute && muted)
                             {
-                                info.Changed = volume.SetMute(false, ref context) == 0;
-                                if (info.Changed) muted = false;
+                                // Read back here too: a pause must not say
+                                // "nothing is muted" on Windows' word alone.
+                                info.Changed = volume.SetMute(false, ref context) == 0 && volume.GetMute(out muted) == 0 && !muted;
                             }
                         }
 

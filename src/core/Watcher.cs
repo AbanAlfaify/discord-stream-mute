@@ -21,15 +21,19 @@ namespace DiscordStreamMute
         // was not listed yet on the first look.
         private static readonly int[] FollowUpDelaysMs = { 250, 1000 };
 
-        // About ten seconds of failed passes. One or two happen when a device
-        // is unplugged in the middle of a scan.
+        // Not working takes both: this many failed passes in a row, and this
+        // long since the first of them. One or two passes fail when a device
+        // is unplugged in the middle of a scan, and passes come in bursts just
+        // then, because sessions move to another device.
         private const int FailingAfterPasses = 3;
+        private const int FailingAfterMs = 9000;
 
         // Longer than this and the process asking for a pause gives up on the answer.
         private const int PauseLockWaitMs = 500;
 
         // Set by the test build only: called at the start of every pass with
-        // the reason for it, and may throw to make the pass fail.
+        // the reason for it, and of a pause with "pause", and may throw to
+        // make that fail.
         internal static Action<string> PassHook = null;
 
         // Kept in fields so the garbage collector cannot take them while the
@@ -50,6 +54,8 @@ namespace DiscordStreamMute
         private static int nextPassTick;
         private static int followUp = -1;
         private static int failedPasses;
+        private static int firstFailureTick;
+        private static int pausedCollectTick;
         private static string lastError;
         private static bool trimmed;
 
@@ -113,6 +119,15 @@ namespace DiscordStreamMute
                 Wait(handles, control != null && control.Tray.Refused);
                 if (control != null) control.Pump();
 
+                // Paused, no pass runs, so nothing cleans up after the
+                // messages the pump just handled. At most once per
+                // safety-scan interval, however many messages arrive.
+                if (mode == WatcherMode.Paused && unchecked(Environment.TickCount - pausedCollectTick) >= SafetyScanSeconds * 1000)
+                {
+                    pausedCollectTick = Environment.TickCount;
+                    GC.Collect();
+                }
+
                 // Once, after the first full turn: by now everything a turn
                 // runs has been compiled. Trimming earlier lets the rest of
                 // the turn pull the compiler back into memory, where it then
@@ -147,8 +162,9 @@ namespace DiscordStreamMute
             // 0x04FF = QS_ALLINPUT, 4 = MWMO_INPUTAVAILABLE
             uint woke = Win32.MsgWaitForMultipleObjectsEx(1, handles, timeout, 0x04FF, 4);
             if (woke == 0) OnSignal();
-            // 258 = WAIT_TIMEOUT
-            else if (woke == 258 && mode != WatcherMode.Paused) passDue = true;
+            // Whatever ended the wait: a steady run of messages would otherwise
+            // keep ending it first and hold a due pass back.
+            else if (mode != WatcherMode.Paused && unchecked(nextPassTick - Environment.TickCount) <= 0) passDue = true;
         }
 
         private static void OnSignal()
@@ -188,10 +204,15 @@ namespace DiscordStreamMute
                     Log.Write("Muting works again.");
                 }
             }
-            else if (++failedPasses >= FailingAfterPasses && mode == WatcherMode.Muting)
+            else
             {
-                mode = WatcherMode.Failing;
-                Log.Write("Not working: " + failedPasses + " passes in a row failed.");
+                if (failedPasses++ == 0) firstFailureTick = Environment.TickCount;
+                int failingForMs = unchecked(Environment.TickCount - firstFailureTick);
+                if (mode == WatcherMode.Muting && failedPasses >= FailingAfterPasses && failingForMs >= FailingAfterMs)
+                {
+                    mode = WatcherMode.Failing;
+                    Log.Write("Not working: " + failedPasses + " passes in a row failed, over " + (failingForMs + 500) / 1000 + " seconds.");
+                }
             }
 
             int wait = SafetyScanSeconds * 1000;
@@ -291,24 +312,36 @@ namespace DiscordStreamMute
         // Unmutes what the watcher muted and stops listening. Nothing is
         // written to disk: a pause ends with this process, so the tool is
         // always muting again after a restart.
+        //
+        // When Windows leaves something muted, the watcher is not paused and
+        // answers with the mode it was in: "paused, nothing is muted" would
+        // not be true, and asking again tries again.
         private static void Pause()
         {
+            string stillMuted = null;
             bool locked = instance.PassLock.Enter(PauseLockWaitMs);
             try
             {
+                if (PassHook != null) PassHook("pause");
                 live.Refresh();
                 foreach (SessionInfo s in Audio.Scan(live.Current, Audio.ActionUnmute))
                 {
                     if (s.Changed) Log.Write("Unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [paused]");
+                    else if (s.TargetApp && s.Muted) stillMuted = "Windows did not unmute " + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
                 }
             }
             catch (Exception ex)
             {
-                Log.Write("Could not unmute for the pause: " + ex.Message);
+                stillMuted = ex.Message;
             }
             finally
             {
                 if (locked) instance.PassLock.Exit();
+            }
+            if (stillMuted != null)
+            {
+                Log.Write("Not paused: " + stillMuted + ". Muting goes on.");
+                return;
             }
             Audio.DropRegistrations(registrations, listener);
             mode = WatcherMode.Paused;
@@ -353,9 +386,43 @@ namespace DiscordStreamMute
                     Array.Copy(lines, lines.Length - keep, tail, 0, keep);
                     File.WriteAllLines(path, tail);
                 }
-                File.AppendAllText(path, line + Environment.NewLine);
+                Append(path, line + Environment.NewLine);
             }
             catch { }
+        }
+
+        // The newest lines, read without keeping a line from being written.
+        public static string[] Read(Instance instance)
+        {
+            using (FileStream stream = new FileStream(instance.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (StreamReader reader = new StreamReader(stream))
+            {
+                return reader.ReadToEnd().Split(new string[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            }
+        }
+
+        // A program that reads the log its own way holds it for a few
+        // milliseconds and refuses writers meanwhile. The line waits for it:
+        // the reason for "Not working" is written once and nowhere else.
+        private static void Append(string path, string text)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using (FileStream stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    using (StreamWriter writer = new StreamWriter(stream))
+                    {
+                        writer.Write(text);
+                    }
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt == 9) return;
+                }
+                Thread.Sleep(15);
+            }
         }
     }
 }

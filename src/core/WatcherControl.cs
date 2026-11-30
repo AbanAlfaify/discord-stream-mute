@@ -80,7 +80,7 @@ namespace DiscordStreamMute
 
         // The watcher mutex exists only while a watcher holds it. A version
         // 1.1 watcher holds the installed copy's and has no control window.
-        private static bool IsRunning(Instance instance)
+        internal static bool IsRunning(Instance instance)
         {
             try
             {
@@ -162,8 +162,9 @@ namespace DiscordStreamMute
             {
                 if (message == WatcherLink.Message)
                 {
-                    WatcherMode mode = handle((WatcherRequest)wParam.ToInt32());
-                    CloseStaleMenu(mode);
+                    WatcherRequest request = (WatcherRequest)wParam.ToInt32();
+                    WatcherMode mode = handle(request);
+                    CloseStaleMenu(mode, request == WatcherRequest.Quit);
                     return new IntPtr(WatcherLink.ReplyMarker | (int)mode);
                 }
                 if (message == Tray.CallbackMessage)
@@ -179,7 +180,7 @@ namespace DiscordStreamMute
                 if (message == Win32.WM_TIMER && wParam == MenuTimer)
                 {
                     idle();
-                    CloseStaleMenu(handle(WatcherRequest.Query));
+                    CloseStaleMenu(handle(WatcherRequest.Query), false);
                     return IntPtr.Zero;
                 }
                 if (message == Win32.WM_SETTINGCHANGE)
@@ -189,7 +190,7 @@ namespace DiscordStreamMute
                 }
                 if (message == Win32.WM_CLOSE)
                 {
-                    handle(WatcherRequest.Quit);
+                    CloseStaleMenu(handle(WatcherRequest.Quit), true);
                     return IntPtr.Zero;
                 }
             }
@@ -228,10 +229,12 @@ namespace DiscordStreamMute
             if (chosen.HasValue) handle(chosen.Value);
         }
 
-        // A menu that says "Paused" must not stay up once muting is back.
-        private void CloseStaleMenu(WatcherMode mode)
+        // A menu that says "Paused" must not stay up once muting is back. And
+        // the loop that would see a request to quit does not turn while a
+        // menu is open, so the menu goes then too.
+        private void CloseStaleMenu(WatcherMode mode, bool quitting)
         {
-            if (menuMode != 0 && mode != menuMode) Win32.EndMenu();
+            if (menuMode != 0 && (quitting || mode != menuMode)) Win32.EndMenu();
         }
     }
 }
