@@ -16,8 +16,8 @@
 # A run shows nothing on screen: every process starts hidden, no command prints into a message box, and the
 # tray icon is up only for the seconds a check needs, in the hidden part of the notification area. -OnScreen
 # adds what cannot be checked that way: it opens the watcher's real tray menu a few times, for up to 15 s,
-# clicks the icon, which opens the window once that exists, and kills a paused watcher, which leaves its icon
-# behind until the mouse passes over it.
+# clicks the icon, which opens the real window on screen and closes it again at once, and kills a paused
+# watcher, which leaves its icon behind until the mouse passes over it.
 param(
     [ValidateSet('Watcher', 'Tray', 'Setup', 'Locks', 'Edges')]
     [string[]]$Only = @('Watcher', 'Tray', 'Setup', 'Locks', 'Edges'),
@@ -391,8 +391,12 @@ function Scenario-OnScreen([string]$device) {
     Wait-Until { (Tests $dir @('send', 'query')) -eq 'Muting' } 4000 | Out-Null
     Tests $dir @('send', 'pause') | Out-Null
     Tests $dir @('tray', 'click') | Out-Null
-    $ms = Wait-Until { @(Get-Process | Where-Object { $_.Path -eq $exe -and $_.Id -ne $watcher.Id }).Count -gt 0 -or (Log-Count $dir 'Asked to open the window') -gt 0 } 4000 20
+    $ms = Wait-Until { @(Get-Process | Where-Object { $_.Path -eq $exe -and $_.Id -ne $watcher.Id }).Count -gt 0 } 4000 20
     Check 'a click on the icon starts this copy with --window' ($ms -ge 0)
+    foreach ($window in @(Get-Process | Where-Object { $_.Path -eq $exe -and $_.Id -ne $watcher.Id })) {
+        Wait-Until { $window.Refresh(); $window.MainWindowHandle -ne [IntPtr]::Zero } 3000 | Out-Null
+        if (-not ($window.CloseMainWindow() -and $window.WaitForExit(3000))) { $window.Kill(); $window.WaitForExit(3000) | Out-Null }
+    }
 
     $paused = Probe-State $dir
     $watcher.Kill(); $watcher.WaitForExit(3000) | Out-Null
