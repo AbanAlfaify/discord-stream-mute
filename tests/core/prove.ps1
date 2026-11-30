@@ -610,6 +610,22 @@ function Scenario-Edges([string]$device) {
     Check 'installing again after an uninstall that left the exe is a first install: Start with Windows is on' ($left -match 'DiscordStreamMute.exe' -and $out -match 'It starts again at every login' -and $state -match 'Start with Windows: on' -and $state -match 'Startup\\Discord Stream Mute') "the uninstall left: $left; then: $(First-Line $out)"
     Run $tests @('uninstall', $again) | Out-Null
 
+    # A first install that stops partway, once at the Start menu entry and once at the login entry. It does
+    # not speak of an earlier install, and run again it finishes with Start with Windows on.
+    $halves = @()
+    foreach ($cut in 'Programs', 'Startup') {
+        $half = Join-Path $root ('edge-first-install-' + $cut.ToLowerInvariant())
+        $halves += $half
+        New-Item -ItemType Directory -Path $half | Out-Null
+        New-Item -ItemType File -Path (Join-Path $half $cut) | Out-Null
+        $first = Run $tests @('install', $half, $tests)
+        Remove-Item -LiteralPath (Join-Path $half $cut)
+        $out = Run $tests @('install', $half, $tests)
+        $state = Run $tests @('state', $half)
+        Check "a first install cut short at its $cut folder finishes when run again, with Start with Windows on" ($first -match '^Error: .*The install did not finish' -and $first -notmatch 'again' -and $out -match 'It starts again at every login' -and $state -match 'Start with Windows: on' -and $state -match 'Programs\\Discord Stream Mute') ((First-Line $first) + ' / then: ' + (First-Line $out))
+        Run $tests @('uninstall', $half) | Out-Null
+    }
+
     # A folder reached through a junction. Windows reports a running exe under the folder's real path.
     $real = Join-Path $root 'edge-real'
     $link = Join-Path $root 'edge-link'
@@ -638,7 +654,7 @@ function Scenario-Edges([string]$device) {
     Check 'an install that cannot replace the exe starts the installed watcher again and says so' ($out -match '^Error: .*The watcher that was installed is running again' -and $state -match 'Watcher:\s+Muting') (($out -replace "`r?`n", ' / ') + ' / ' + (($state -split "`r?`n") | Where-Object { $_ -match '^Watcher' }))
     Run $tests @('uninstall', $stuck) | Out-Null
 
-    foreach ($sandbox in $again, $link, $real, $stuck) { Run $tests @('cleanup', $sandbox) | Out-Null }
+    foreach ($sandbox in @($again, $link, $real, $stuck) + $halves) { Run $tests @('cleanup', $sandbox) | Out-Null }
 }
 
 New-Item -ItemType Directory -Path $bin | Out-Null

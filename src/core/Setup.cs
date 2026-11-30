@@ -52,12 +52,13 @@ namespace DiscordStreamMute
         {
             InstallResult result = new InstallResult();
             result.Target = target;
-            // An exe alone is not an install: an uninstall run from the
-            // installed copy cannot delete its own exe. What an uninstall
-            // does remove decides, and a version 1.1 install has its
-            // Startup shortcut.
-            result.Upgrade = File.Exists(target.ExePath)
-                && (File.Exists(target.SettingsPath) || File.Exists(target.StartMenuLink) || File.Exists(target.StartupLink));
+            // What only a finished install leaves decides: the Start menu
+            // entry, which every install of this version adds last, or a
+            // Startup shortcut, which version 1.1 has. An exe and settings.txt
+            // alone are left by a first install that stopped partway, and by
+            // an uninstall run from the installed copy, which cannot delete
+            // its own exe.
+            result.Upgrade = File.Exists(target.ExePath) && (File.Exists(target.StartMenuLink) || File.Exists(target.StartupLink));
             Directory.CreateDirectory(target.Dir);
 
             // Settled before anything is stopped or replaced, so a settings.txt
@@ -96,22 +97,25 @@ namespace DiscordStreamMute
                 // 1.1 kept its one source file beside the exe.
                 TryDelete(Path.Combine(target.Dir, App.Name + ".cs"));
 
-                Shortcut.Create(target.StartMenuLink, target.ExePath, "", target.Dir, App.Description);
                 // Only a first install turns "Start with Windows" on. An upgrade
                 // keeps the user's choice, and drops the targets 1.1 kept in the
-                // entry now that they are in settings.txt.
+                // entry now that they are in settings.txt. Before the Start menu
+                // entry, so a first install that stops in between finishes it
+                // as an upgrade and keeps the login entry.
                 if (!result.Upgrade) LoginEntry.Set(target, true);
                 else if (File.Exists(target.StartupLink)) Shortcut.Create(target.StartupLink, target.ExePath, "--watch", target.Dir, App.Description);
+                Shortcut.Create(target.StartMenuLink, target.ExePath, "", target.Dir, App.Description);
             }
             catch (Exception ex)
             {
                 // The watcher was stopped above. The exe in place is the old
                 // one or the new one, and either mutes, so it is started
-                // again and the error says what is true now.
+                // and the error says what is true now.
                 bool running = File.Exists(target.ExePath) && (StartWatcher(target) || WatcherLink.IsRunning(target));
-                throw new InvalidOperationException(ex.Message + (running
-                    ? " The install did not finish. The watcher that was installed is running again."
-                    : " The install did not finish, and no watcher is running: run the install again."), ex);
+                string now = result.Upgrade
+                    ? (running ? " The install did not finish. The watcher that was installed is running again." : " The install did not finish, and no watcher is running: run the install again.")
+                    : (running ? " The install did not finish, but its watcher is running: run the install to finish it." : " The install did not finish, and no watcher is running: run the install to finish it.");
+                throw new InvalidOperationException(ex.Message + now, ex);
             }
 
             result.WatcherStarted = StartWatcher(target);
