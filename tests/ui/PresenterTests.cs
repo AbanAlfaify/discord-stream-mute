@@ -22,6 +22,7 @@ namespace DiscordStreamMute.Tests
             Test("Voice chat picked", VoiceChat);
             Test("paused", Paused);
             Test("paused with one or no devices", PausedCounts);
+            Test("paused while a device that is not picked is still muted", PausedWhileUnpickedStillMuted);
             Test("not running", NotRunning);
             Test("not responding", NotResponding);
             Test("audio failing", AudioFailing);
@@ -219,9 +220,20 @@ namespace DiscordStreamMute.Tests
             Equal("Voice chat plays here. While it is picked, you will not hear anyone in your Discord call.", voice.Warning, "inline warning");
             Equal(voice.Warning, voice.SpokenHelp, "the warning is the accessible description");
 
+            Equal("Discord is not muted anywhere else.", Show(VoiceChatAlone(), new RowLedger(), false).Status.Sub, "voice chat alone");
+        }
+
+        // Voice chat is the only picked device, and the others were unpicked, so Discord is not muted on them.
+        private static FixtureWorld VoiceChatAlone()
+        {
             FixtureWorld alone = FixtureWorld.Create("voice-chat");
-            alone.Model.Devices.ForEach(delegate(DeviceSnapshot d) { if (!d.VoiceOutput) d.Picked = false; });
-            Equal("Discord is not muted anywhere else.", Show(alone, new RowLedger(), false).Status.Sub, "voice chat alone");
+            alone.Model.Devices.ForEach(delegate(DeviceSnapshot d)
+            {
+                if (d.VoiceOutput) return;
+                d.Picked = false;
+                if (d.Audio == DiscordAudio.Muted) d.Audio = DiscordAudio.NotMuted;
+            });
+            return alone;
         }
 
         private static void False(bool condition, string what)
@@ -241,6 +253,21 @@ namespace DiscordStreamMute.Tests
                 "Headphones|Arctis Nova Pro Wireless|x|Paused",
                 "Headphones|Elgato Wave:XLR|x|Paused",
                 "Elgato Wave:XLR|Elgato Virtual Audio|x|Paused");
+        }
+
+        // Pausing unmutes only what is picked. A device that was dropped from settings.txt can still read Muted.
+        private static void PausedWhileUnpickedStillMuted()
+        {
+            FixtureWorld world = FixtureWorld.Create("paused");
+            world.Model.Devices.Find(delegate(DeviceSnapshot d) { return d.PickName == FixtureWorld.StreamApps; }).Audio = DiscordAudio.Muted;
+            WindowView v = Show(world, new RowLedger(), false);
+            Status(v, "Paused", "Paused. Discord is still muted on StreamApps (Elgato Virtual Audio).",
+                "Your 3 playback devices will be muted again when you resume, or the next time you sign in.", "Resume muting", null, null);
+            Equal("Muted", Row(v, "StreamApps").StateText, "the row says the same");
+
+            FixtureWorld alone = VoiceChatAlone();
+            alone.Model.Devices.Find(delegate(DeviceSnapshot d) { return d.PickName == FixtureWorld.StreamApps; }).Audio = DiscordAudio.Muted;
+            Equal("Discord is also still muted on StreamApps (Elgato Virtual Audio).", Show(alone, new RowLedger(), false).Status.Sub, "Voice chat alone while another device is still muted");
         }
 
         private static void PausedCounts()

@@ -305,7 +305,7 @@ namespace DiscordStreamMute
             switch (status)
             {
                 case WatcherStatus.Paused:
-                    o.AppendLine("Paused. Discord is not muted anywhere until --resume, or until the watcher starts again at the next sign-in.");
+                    o.AppendLine("Paused. Discord is not muted on the picked devices until --resume, or until the watcher starts again at the next sign-in.");
                     return 0;
                 case WatcherStatus.Muting:
                     o.AppendLine("Muting. Discord stays muted on the picked devices.");
@@ -330,7 +330,7 @@ namespace DiscordStreamMute
             switch (status)
             {
                 case WatcherStatus.Muting: state = "running, muting"; break;
-                case WatcherStatus.Paused: state = "running, paused: nothing is muted until --resume or the next sign-in"; break;
+                case WatcherStatus.Paused: state = "running, paused: Discord is not muted on the picked devices until --resume or the next sign-in"; break;
                 case WatcherStatus.Failing: state = "running, not working: the log below says why"; break;
                 case WatcherStatus.NotResponding: state = "not responding: --stop ends it (from an administrator terminal, if it was started as administrator)"; break;
                 default: state = "not running"; break;

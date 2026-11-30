@@ -48,7 +48,7 @@ sentence under it, with the buttons that apply.
 |---|---|---|
 | On | Discord stays muted on the picked devices that are connected. | Pause muting |
 | Not set up | No device is picked yet. | |
-| Paused | You paused muting. Discord is not muted anywhere until you resume or sign in again. | Resume muting |
+| Paused | You paused muting. Discord is not muted on the picked devices until you resume or sign in again. | Resume muting |
 | Not working | The watcher has not been able to mute for about 10 seconds, is not running, or does not answer. Or Windows audio does not answer the window, Windows has kept Discord unmuted on a picked device for 6 seconds, or `settings.txt` cannot be used. | Try again, Start muting or Resume muting, and Open log. Only Open log when `settings.txt` cannot be used, or when Try again could not end a watcher that does not answer. |
 | Check this | Something needs a decision, such as `Voice chat` being picked, a device that a pattern in `settings.txt` still covers, or a change that did not go through. | Depends on the case, such as Unpick Voice chat and Pause muting |
 

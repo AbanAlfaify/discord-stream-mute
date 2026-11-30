@@ -420,6 +420,9 @@ namespace DiscordStreamMute
             List<Row> connected = picked.FindAll(delegate(Row r) { return r.Connected; });
             List<Row> voice = picked.FindAll(delegate(Row r) { return r.Device.VoiceOutput; });
             Row notApplied = rows.Find(delegate(Row r) { return ledger.IsNotApplied(r.Device.Key) && r.Checked; });
+            // A deleted settings.txt, or one edited by hand, can leave Discord
+            // muted where nothing picks it any more. Pausing does not unmute it.
+            List<Row> mutedUnpicked = rows.FindAll(delegate(Row r) { return r.Connected && !r.Checked && r.Device.Audio == DiscordAudio.Muted; });
             int n = picked.Count;
             int c = connected.Count;
             bool paused = s.Watcher == WatcherStatus.Paused;
@@ -453,23 +456,22 @@ namespace DiscordStreamMute
             if (s.CommandProblem != null && !notEnded)
                 return CommandProblemView(s.CommandProblem, rows, paused ? resume : null, paused ? null : pause, openLog);
             if (paused)
-                return View(StatusKind.Paused, "Paused", "Paused. Discord is not muted anywhere.",
+                return View(StatusKind.Paused, "Paused", mutedUnpicked.Count == 0 ? "Paused. Discord is not muted anywhere." : "Paused. Discord is still muted on " + Where(mutedUnpicked) + ".",
                     n == 0 ? "Pick playback devices below, then resume."
                     : n == 1 ? "Your playback device will be muted again when you resume, or the next time you sign in."
                     : "Your " + n + " playback devices will be muted again when you resume, or the next time you sign in.",
                     resume, null, null);
-            // A deleted settings.txt, or one edited by hand, can leave Discord
-            // muted where nothing is picked any more.
-            bool stillMuted = rows.Exists(delegate(Row r) { return r.Connected && r.Device.Audio == DiscordAudio.Muted; });
             if (n == 0)
-                return View(StatusKind.NotSetUp, "Not set up", stillMuted ? "No playback device is picked." : "Nothing is muted yet.",
+                return View(StatusKind.NotSetUp, "Not set up", mutedUnpicked.Count > 0 ? "No playback device is picked." : "Nothing is muted yet.",
                     "Pick the playback devices your stream captures, usually your headphones. Discord stays muted on them from then on.", null, null, null);
             if (voice.Count > 0)
             {
                 string name = voice[0].Device.Name;
                 int others = connected.FindAll(delegate(Row r) { return !r.Device.VoiceOutput; }).Count;
                 return View(StatusKind.CheckThis, "Check this", name + " is picked. You will not hear your call.",
-                    others == 0 ? "Discord is not muted anywhere else." : "Discord also stays muted on " + others + " other " + Devices(others) + ".",
+                    others > 0 ? "Discord also stays muted on " + others + " other " + Devices(others) + "."
+                    : mutedUnpicked.Count > 0 ? "Discord is also still muted on " + Where(mutedUnpicked) + "."
+                    : "Discord is not muted anywhere else.",
                     new ActionView("Unpick " + name, Command.Unpick(voice[0].Device.PickName)), pause, null);
             }
             if (c == 0)
@@ -542,6 +544,12 @@ namespace DiscordStreamMute
         {
             if (items.Count < 2) return string.Join("", items.ToArray());
             return string.Join(", ", items.GetRange(0, items.Count - 1).ToArray()) + " and " + items[items.Count - 1];
+        }
+
+        // "Headphones (Arctis Nova Pro Wireless)", or "2 playback devices".
+        private static string Where(List<Row> rows)
+        {
+            return rows.Count == 1 ? rows[0].Label : rows.Count + " " + Devices(rows.Count);
         }
 
         private static string Devices(int count)

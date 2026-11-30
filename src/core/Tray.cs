@@ -168,7 +168,7 @@ namespace DiscordStreamMute
             try
             {
                 // 1 = MF_GRAYED, 0x800 = MF_SEPARATOR
-                Win32.AppendMenu(menu, 1, IntPtr.Zero, paused ? "Paused. Discord is not muted anywhere." : "Not working. Windows audio is not responding.");
+                Win32.AppendMenu(menu, 1, IntPtr.Zero, paused ? "Paused. Discord is not muted on the picked devices." : "Not working. Windows audio is not responding.");
                 Win32.AppendMenu(menu, 0x800, IntPtr.Zero, null);
                 Win32.AppendMenu(menu, 0, new IntPtr(MenuPrimary), paused ? "Resume muting" : "Try again");
                 if (!paused) Win32.AppendMenu(menu, 0, new IntPtr(MenuLog), "Open log");
