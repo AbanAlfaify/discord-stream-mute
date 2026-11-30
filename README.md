@@ -116,7 +116,7 @@ PowerShell end the commands that print something with `| Out-Host`.
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
 | `--remove-device "<name or pattern>"` | Unpick a device and unmute the apps on it once. A pattern must be written exactly as it is saved. |
-| `--pause` | Unmute Discord on the picked devices and stop muting until `--resume` or the next sign-in. A tray icon shows while it is paused. If Windows leaves something muted, muting goes on and the command says so. |
+| `--pause` | Unmute Discord on the picked devices and keep it unmuted there, also in a session that opens during the pause, until `--resume` or the next sign-in. A tray icon shows while it is paused. If Windows leaves something muted, muting goes on and the command says so. |
 | `--resume` | Mute again after `--pause`. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. A watcher that was started as administrator needs an administrator terminal. |

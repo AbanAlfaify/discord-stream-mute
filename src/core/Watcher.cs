@@ -28,6 +28,9 @@ namespace DiscordStreamMute
         private const int FailingAfterPasses = 3;
         private const int FailingAfterMs = 9000;
 
+        // How long a pass waits for a command that unmutes after its save.
+        private const int PassLockWaitMs = 2000;
+
         // Longer than this and the process asking for a pause gives up on the answer.
         private const int PauseLockWaitMs = 500;
 
@@ -55,7 +58,6 @@ namespace DiscordStreamMute
         private static int followUp = -1;
         private static int failedPasses;
         private static int firstFailureTick;
-        private static int pausedCollectTick;
         private static string lastError;
         private static bool trimmed;
 
@@ -119,15 +121,6 @@ namespace DiscordStreamMute
                 Wait(handles, control != null && control.Tray.Refused);
                 if (control != null) control.Pump();
 
-                // Paused, no pass runs, so nothing cleans up after the
-                // messages the pump just handled. At most once per
-                // safety-scan interval, however many messages arrive.
-                if (mode == WatcherMode.Paused && unchecked(Environment.TickCount - pausedCollectTick) >= SafetyScanSeconds * 1000)
-                {
-                    pausedCollectTick = Environment.TickCount;
-                    GC.Collect();
-                }
-
                 // Once, after the first full turn: by now everything a turn
                 // runs has been compiled. Trimming earlier lets the rest of
                 // the turn pull the compiler back into memory, where it then
@@ -153,18 +146,16 @@ namespace DiscordStreamMute
         // query or a tray click never starts a scan.
         private static void Wait(IntPtr[] handles, bool trayRefused)
         {
-            const uint Infinite = 0xFFFFFFFF;
-            uint timeout;
-            if (mode == WatcherMode.Paused) timeout = trayRefused ? 2000 : Infinite;
-            else if (passDue) timeout = 0;
-            else timeout = (uint)Math.Max(0, unchecked(nextPassTick - Environment.TickCount));
+            uint timeout = passDue ? 0 : (uint)Math.Max(0, unchecked(nextPassTick - Environment.TickCount));
+            // The notification area did not take the icon: the next turn tries again.
+            if (trayRefused) timeout = Math.Min(timeout, 2000);
 
             // 0x04FF = QS_ALLINPUT, 4 = MWMO_INPUTAVAILABLE
             uint woke = Win32.MsgWaitForMultipleObjectsEx(1, handles, timeout, 0x04FF, 4);
             if (woke == 0) OnSignal();
             // Whatever ended the wait: a steady run of messages would otherwise
             // keep ending it first and hold a due pass back.
-            else if (mode != WatcherMode.Paused && unchecked(nextPassTick - Environment.TickCount) <= 0) passDue = true;
+            else if (unchecked(nextPassTick - Environment.TickCount) <= 0) passDue = true;
         }
 
         private static void OnSignal()
@@ -179,15 +170,15 @@ namespace DiscordStreamMute
         private static void WhileMenuOpen()
         {
             if (signal.WaitOne(0)) OnSignal();
-            if (mode != WatcherMode.Paused && unchecked(nextPassTick - Environment.TickCount) <= 0) passDue = true;
+            if (unchecked(nextPassTick - Environment.TickCount) <= 0) passDue = true;
             RunPassIfDue();
         }
 
         private static void RunPassIfDue()
         {
-            if (!passDue || mode == WatcherMode.Paused) return;
+            if (!passDue) return;
             passDue = false;
-            bool ok = RunPass(reason);
+            string problem = Pass(reason, mode, PassLockWaitMs);
 
             // Left alone, .NET lets the leftovers of every pass pile up for a
             // long time before it cleans up (measured: about 0.7 MB per
@@ -195,9 +186,10 @@ namespace DiscordStreamMute
             // cleaning up after each one is cheap and keeps memory flat.
             GC.Collect();
 
-            if (ok)
+            if (problem == null)
             {
                 failedPasses = 0;
+                lastError = null;
                 if (mode == WatcherMode.Failing)
                 {
                     mode = WatcherMode.Muting;
@@ -206,6 +198,11 @@ namespace DiscordStreamMute
             }
             else
             {
+                if (problem != lastError)
+                {
+                    Log.Write("Scan failed: " + problem);
+                    lastError = problem;
+                }
                 if (failedPasses++ == 0) firstFailureTick = Environment.TickCount;
                 int failingForMs = unchecked(Environment.TickCount - firstFailureTick);
                 if (mode == WatcherMode.Muting && failedPasses >= FailingAfterPasses && failingForMs >= FailingAfterMs)
@@ -222,11 +219,23 @@ namespace DiscordStreamMute
             reason = followUp < 0 ? "safety scan" : "session event, follow-up";
         }
 
-        // One mute pass. False when Core Audio threw, or when a session that
-        // should be muted is still playing after the pass.
-        private static bool RunPass(string passReason)
+        // What a pass in this mode does on a device. Muting keeps the apps
+        // muted on the picked devices. Paused, it unmutes them there: Windows
+        // starts an app's session muted on a device where the app was muted
+        // before, so a session that opens during a pause, or a device ticked
+        // during one, would otherwise stay muted.
+        private static int ActionOn(string deviceId, string deviceName, WatcherMode passMode)
         {
-            bool locked = instance.PassLock.Enter(2000);
+            if (!Audio.MatchesAny(live.Current.Devices, deviceName)) return Audio.ActionNone;
+            return passMode == WatcherMode.Paused ? Audio.ActionUnmute : Audio.ActionMute;
+        }
+
+        // One pass, as a watcher in passMode runs it. Null when every session
+        // of the apps it acted on ended as it asked, or else what did not, as
+        // when Core Audio threw or Windows did not apply a mute.
+        private static string Pass(string passReason, WatcherMode passMode, int lockWaitMs)
+        {
+            bool locked = instance.PassLock.Enter(lockWaitMs);
             try
             {
                 if (PassHook != null) PassHook(passReason);
@@ -238,28 +247,20 @@ namespace DiscordStreamMute
                     passReason = "settings changed";
                     Log.Write("Settings changed. " + Describe(live.Current));
                 }
-                Settings settings = live.Current;
-                Audio.SyncRegistrations(settings.Devices, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log.Write);
+                DeviceAction actionOn = delegate(string id, string name) { return ActionOn(id, name, passMode); };
+                Audio.SyncRegistrations(actionOn, registrations, listener, TimeSpan.FromMinutes(RenewMinutes), Log.Write);
 
-                string notMuted = null;
-                foreach (SessionInfo s in Audio.Scan(settings, Audio.ActionMute))
+                string notDone = null;
+                foreach (SessionInfo s in Audio.Scan(live.Current.Apps, actionOn))
                 {
-                    if (s.Changed) Log.Write("Muted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
-                    else if (s.TargetApp && !s.Muted) notMuted = s.App + " (pid " + s.ProcessId + ") on " + s.Device;
+                    if (!s.TargetApp) continue;
+                    bool mute = actionOn(s.DeviceId, s.Device) == Audio.ActionMute;
+                    if (s.Changed) Log.Write((mute ? "Muted " : "Unmuted ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [" + passReason + "]");
+                    else if (s.Muted != mute) notDone = "Windows did not " + (mute ? "mute " : "unmute ") + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
                 }
-                if (notMuted != null) throw new InvalidOperationException("Windows did not mute " + notMuted);
-                lastError = null;
-                return true;
+                return notDone;
             }
-            catch (Exception ex)
-            {
-                if (ex.Message != lastError)
-                {
-                    Log.Write("Scan failed: " + ex.Message);
-                    lastError = ex.Message;
-                }
-                return false;
-            }
+            catch (Exception ex) { return ex.Message; }
             finally
             {
                 if (locked) instance.PassLock.Exit();
@@ -287,12 +288,9 @@ namespace DiscordStreamMute
                     }
                     break;
                 case WatcherRequest.ScanNow:
-                    if (mode != WatcherMode.Paused)
-                    {
-                        // Also reads settings.txt again, whatever its time stamp says.
-                        live.MarkDirty();
-                        ScanNow("asked");
-                    }
+                    // Also reads settings.txt again, whatever its time stamp says.
+                    live.MarkDirty();
+                    ScanNow("asked");
                     break;
                 case WatcherRequest.Quit:
                     quit = true;
@@ -309,46 +307,25 @@ namespace DiscordStreamMute
             RunPassIfDue();
         }
 
-        // Unmutes what the watcher muted and stops listening. Nothing is
+        // The first paused pass, run before the mode changes. Nothing is
         // written to disk: a pause ends with this process, so the tool is
         // always muting again after a restart.
         //
         // When Windows leaves something muted, the watcher is not paused and
-        // answers with the mode it was in: "paused, nothing is muted" would
-        // not be true, and asking again tries again.
+        // answers with the mode it was in: "paused, not muted on the picked
+        // devices" would not be true, and asking again tries again.
         private static void Pause()
         {
-            string stillMuted = null;
-            bool locked = instance.PassLock.Enter(PauseLockWaitMs);
-            try
+            string problem = Pass("pause", WatcherMode.Paused, PauseLockWaitMs);
+            if (problem != null)
             {
-                if (PassHook != null) PassHook("pause");
-                live.Refresh();
-                foreach (SessionInfo s in Audio.Scan(live.Current, Audio.ActionUnmute))
-                {
-                    if (s.Changed) Log.Write("Unmuted " + s.App + " (pid " + s.ProcessId + ") on " + s.Device + " [paused]");
-                    else if (s.TargetApp && s.Muted) stillMuted = "Windows did not unmute " + s.App + " (pid " + s.ProcessId + ") on " + s.Device;
-                }
-            }
-            catch (Exception ex)
-            {
-                stillMuted = ex.Message;
-            }
-            finally
-            {
-                if (locked) instance.PassLock.Exit();
-            }
-            if (stillMuted != null)
-            {
-                Log.Write("Not paused: " + stillMuted + ". Muting goes on.");
+                Log.Write("Not paused: " + problem + ". Muting goes on.");
                 return;
             }
-            Audio.DropRegistrations(registrations, listener);
             mode = WatcherMode.Paused;
-            passDue = false;
             failedPasses = 0;
             lastError = null;
-            Log.Write("Paused. Nothing is muted until it is resumed or the watcher starts again.");
+            Log.Write("Paused. Discord is not muted on the picked devices until it is resumed or the watcher starts again.");
         }
 
         // Startup code and data are not needed again, so hand that memory back.

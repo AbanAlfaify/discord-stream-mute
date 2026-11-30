@@ -23,6 +23,7 @@ namespace DiscordStreamMute.Tests
             Test("paused", Paused);
             Test("paused with one or no devices", PausedCounts);
             Test("paused while a device that is not picked is still muted", PausedWhileUnpickedStillMuted);
+            Test("paused while a picked device is still muted", PausedWhilePickedStillMuted);
             Test("not running", NotRunning);
             Test("not responding", NotResponding);
             Test("audio failing", AudioFailing);
@@ -270,6 +271,22 @@ namespace DiscordStreamMute.Tests
             FixtureWorld alone = VoiceChatAlone();
             alone.Model.Devices.Find(delegate(DeviceSnapshot d) { return d.PickName == FixtureWorld.StreamApps; }).Audio = DiscordAudio.Muted;
             Equal("Discord is also still muted on StreamApps (Elgato Virtual Audio).", Show(alone, new RowLedger(), false).Status.Sub, "Voice chat alone while another device is still muted");
+        }
+
+        // Paused, the watcher unmutes Discord on the picked devices. A picked row that still reads Muted, for the
+        // moment before the watcher gets to a session that opened muted, or when Windows refuses, says Muted.
+        private static void PausedWhilePickedStillMuted()
+        {
+            FixtureWorld world = FixtureWorld.Create("paused");
+            Find(world, FixtureWorld.Arctis).Audio = DiscordAudio.Muted;
+            WindowView v = Show(world, new RowLedger(), false);
+            Status(v, "Paused", "Paused. Discord is still muted on Headphones (Arctis Nova Pro Wireless).",
+                "Your 3 playback devices will be muted again when you resume, or the next time you sign in.", "Resume muting", null, null);
+            Equal("Muted", Row(v, "Headphones (Arctis").StateText, "the picked row that reads Muted says Muted, not Paused");
+            Equal("Paused", Row(v, "Headphones (Elgato").StateText, "a picked row that is not muted says Paused");
+
+            Find(world, FixtureWorld.StreamApps).Audio = DiscordAudio.Muted;
+            Equal("Paused. Discord is still muted on 2 playback devices.", Show(world, new RowLedger(), false).Status.Headline, "picked and unpicked rows that read Muted are counted together");
         }
 
         private static void PausedCounts()

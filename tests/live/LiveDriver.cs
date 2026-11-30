@@ -124,7 +124,7 @@ namespace DiscordStreamMute.Tests
             File.Copy(probeExe, Path.Combine(folder, appB + ".exe"));
 
             Section("Start: probe, watcher, window");
-            Start(Path.Combine(folder, appA + ".exe"), "");
+            Process probe = Start(Path.Combine(folder, appA + ".exe"), "");
             if (Until(delegate { return (device = DeviceOf(appA)) != null; }, 5 * Second) < 0) throw new InvalidOperationException("The probe has no audio session. Is there a default playback device?");
             Console.WriteLine("The probe " + appA + " plays on: " + device);
             WriteSettings(device, appA);
@@ -172,6 +172,42 @@ namespace DiscordStreamMute.Tests
             Check("Resume muting mutes it again within a second, and the tray icon goes",
                 ms >= 0 && ms < Second && ui >= 0 && tray >= 0 && Watcher() == WatcherStatus.Muting,
                 "probe muted " + ms + " ms after the click; window after " + ui + " ms: " + Status() + "\nlog: " + LastLogged("Tray icon"));
+
+            // Windows keeps a session's mute for each exe and device, and applies it to the app's next session
+            // there. Each step below closes the probe, so the next session of it opens muted.
+            Section("Mutes Windows keeps");
+            End(probe);
+            Press("Pause muting");
+            ui = Until(delegate { return Status().StartsWith("Paused. ") && Watcher() == WatcherStatus.Paused; }, 3 * Second);
+            probe = Start(Path.Combine(folder, appA + ".exe"), "");
+            bool? opened = null;
+            Until(delegate { return (opened = Muted(appA)) != null; }, 5 * Second);
+            ms = Until(delegate { return Muted(appA) == false; }, 5 * Second);
+            Thread.Sleep(Second);
+            bool stays = Muted(appA) == false;
+            int row = Until(delegate { return RowIs(true, "Paused") && Status() == "Paused. Discord is not muted anywhere. Your playback device will be muted again when you resume, or the next time you sign in."; }, 3 * Second);
+            Check("paused with the probe closed, its next session on the picked device opens muted and is unmuted within a few seconds",
+                ui >= 0 && ms >= 0 && ms < 3 * Second && stays && row >= 0,
+                "paused after " + ui + " ms; the new session opened " + (opened == true ? "muted" : opened == false ? "not muted" : "nowhere") + ", read not muted " + ms + " ms later, and still a second after: " + stays + "\n" + Status() + "\n" + Describe(Row()));
+            Press("Resume muting");
+            Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
+
+            Row().DoDefault();
+            Until(delegate { return Muted(appA) == false && Status().StartsWith("Not set up. "); }, 3 * Second);
+            // Not set up offers no Pause muting button: paused from a terminal, as --pause does.
+            WatcherLink.Send(copy, WatcherRequest.Pause);
+            Until(delegate { return Status().StartsWith("Paused. "); }, 3 * Second);
+            // A mute left on a device that is not picked, as one from before the last sign-in is.
+            Audio.Scan(Only(device, appA), Audio.ActionMute);
+            bool mutedBefore = Muted(appA) == true;
+            Row().DoDefault();
+            ms = Until(delegate { return Muted(appA) == false; }, 3 * Second);
+            ui = Until(delegate { return RowIs(true, "Paused"); }, 3 * Second);
+            Check("ticking a device during a pause unmutes Discord there within a second",
+                ms >= 0 && ms < Second && ui >= 0 && Saved().Contains("device = " + device),
+                "muted by hand before the tick: " + mutedBefore + "; not muted " + ms + " ms after the tick; window after " + ui + " ms: " + Status() + "\n" + Describe(Row()) + "\nsettings.txt: " + Saved());
+            Press("Resume muting");
+            Until(delegate { return Muted(appA) == true && Status().StartsWith("On. "); }, 3 * Second);
 
             Section("Add app and Remove app");
             Process second = Start(Path.Combine(folder, appB + ".exe"), "");

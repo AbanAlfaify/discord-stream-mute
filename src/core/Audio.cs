@@ -74,8 +74,13 @@ namespace DiscordStreamMute
 
     internal delegate void LogWriter(string message);
 
+    // What a pass does on one playback device: Audio.ActionMute or
+    // Audio.ActionUnmute on the apps there, or Audio.ActionNone.
+    internal delegate int DeviceAction(string deviceId, string deviceName);
+
     internal static class Audio
     {
+        public const int ActionNone = -1;
         public const int ActionReport = 0;
         public const int ActionMute = 1;
         public const int ActionUnmute = 2;
@@ -104,10 +109,18 @@ namespace DiscordStreamMute
         // every session it looked at.
         public static List<SessionInfo> UnmuteOn(ICollection<string> deviceIds, IEnumerable<string> appPatterns)
         {
+            return Scan(appPatterns, delegate(string id, string name) { return deviceIds.Contains(id) ? ActionUnmute : ActionNone; });
+        }
+
+        // Does on each device what actionOn says, to the matching apps.
+        // Returns every session on the devices it acted on.
+        public static List<SessionInfo> Scan(IEnumerable<string> appPatterns, DeviceAction actionOn)
+        {
             List<SessionInfo> results = new List<SessionInfo>();
             ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
             {
-                if (deviceIds.Contains(id)) ScanDevice(device, id, name, true, appPatterns, ActionUnmute, results);
+                int action = actionOn(id, name);
+                if (action != ActionNone) ScanDevice(device, id, name, true, appPatterns, action, results);
             });
             return results;
         }
@@ -126,16 +139,16 @@ namespace DiscordStreamMute
             return results;
         }
 
-        // Makes sure we are listening on every matching device that exists
-        // right now, and lets go of devices that disappeared, stopped matching
-        // or went stale.
-        public static void SyncRegistrations(IEnumerable<string> devicePatterns, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, TimeSpan renewAfter, LogWriter log)
+        // Makes sure we are listening on every device that exists right now
+        // and that a pass acts on, and lets go of devices that disappeared,
+        // are left alone now or went stale.
+        public static void SyncRegistrations(DeviceAction actionOn, Dictionary<string, Registration> registrations, IAudioSessionNotification listener, TimeSpan renewAfter, LogWriter log)
         {
             List<string> present = new List<string>();
             DateTime now = DateTime.UtcNow;
             ForEachRenderDevice(delegate(IMMDevice device, string id, string name)
             {
-                if (!MatchesAny(devicePatterns, name)) return;
+                if (actionOn(id, name) == ActionNone) return;
                 present.Add(id);
 
                 bool renewing = false;
@@ -192,7 +205,7 @@ namespace DiscordStreamMute
             }
         }
 
-        // Stops listening everywhere, for a pause.
+        // Stops listening everywhere, as the watcher ends.
         public static void DropRegistrations(Dictionary<string, Registration> registrations, IAudioSessionNotification listener)
         {
             foreach (Registration registration in registrations.Values) Drop(registration, listener);

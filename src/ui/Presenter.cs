@@ -453,9 +453,11 @@ namespace DiscordStreamMute
             List<Row> connected = picked.FindAll(delegate(Row r) { return r.Connected; });
             List<Row> voice = picked.FindAll(delegate(Row r) { return r.Device.VoiceOutput; });
             Row notApplied = rows.Find(delegate(Row r) { return ledger.IsNotApplied(r.Device.Key) && r.Checked; });
-            // A deleted settings.txt, or one edited by hand, can leave Discord
-            // muted where nothing picks it any more. Pausing does not unmute it.
-            List<Row> mutedUnpicked = rows.FindAll(delegate(Row r) { return r.Connected && !r.Checked && r.Device.Audio == DiscordAudio.Muted; });
+            // Discord can stay muted where nothing picks it any more, as after
+            // a hand edit of settings.txt. Paused, it can also read muted on a
+            // picked device until the watcher unmutes it there.
+            List<Row> muted = rows.FindAll(delegate(Row r) { return r.Connected && r.Device.Audio == DiscordAudio.Muted; });
+            List<Row> mutedUnpicked = muted.FindAll(delegate(Row r) { return !r.Checked; });
             int n = picked.Count;
             int c = connected.Count;
             bool paused = s.Watcher == WatcherStatus.Paused;
@@ -489,7 +491,7 @@ namespace DiscordStreamMute
             if (s.CommandProblem != null && !notEnded)
                 return CommandProblemView(s.CommandProblem, rows, paused ? resume : null, paused ? null : pause, openLog);
             if (paused)
-                return View(StatusKind.Paused, "Paused", mutedUnpicked.Count == 0 ? "Paused. Discord is not muted anywhere." : "Paused. Discord is still muted on " + Where(mutedUnpicked) + ".",
+                return View(StatusKind.Paused, "Paused", muted.Count == 0 ? "Paused. Discord is not muted anywhere." : "Paused. Discord is still muted on " + Where(muted) + ".",
                     n == 0 ? "Pick playback devices below, then resume."
                     : n == 1 ? "Your playback device will be muted again when you resume, or the next time you sign in."
                     : "Your " + n + " playback devices will be muted again when you resume, or the next time you sign in.",
@@ -597,8 +599,8 @@ namespace DiscordStreamMute
             RowState state;
             if (!row.Connected) state = RowState.NotConnected;
             else if (audioFailed || d.Audio == DiscordAudio.Unknown) state = row.Checked ? RowState.Unknown : RowState.None;
-            else if (row.Checked && paused) state = RowState.Paused;
             else if (d.Audio == DiscordAudio.Muted) state = RowState.Muted;
+            else if (row.Checked && paused) state = RowState.Paused;
             else if (d.Audio == DiscordAudio.NotMuted) state = RowState.NotMuted;
             else state = row.Checked ? RowState.NoAudio : RowState.None;
 

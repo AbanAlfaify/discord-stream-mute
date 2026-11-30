@@ -379,7 +379,7 @@ namespace DiscordStreamMute
             o.AppendLine("  --list        Every playback device and the apps on it, plus saved devices that are not connected.");
             o.AppendLine("  --add-device \"<name or pattern>\"      Pick a device to mute on.");
             o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it and unmute the apps on it once.");
-            o.AppendLine("  --pause       Unmute on the picked devices and stop muting until --resume or the next sign-in.");
+            o.AppendLine("  --pause       Unmute on the picked devices, and keep unmuting there until --resume or the next sign-in.");
             o.AppendLine("  --resume      Mute again after --pause.");
             o.AppendLine("  --once        Mute once and exit.");
             o.AppendLine("  --stop        Stop the watcher until the next login.");
