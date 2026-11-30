@@ -228,23 +228,44 @@ function Test-Unit([string]$testsExe) {
     Test-SweepRace
 }
 
+# Whether a scratch key of a run of Test-SweepRace may still be in use. Its name carries the run's process
+# id and start time, so a key whose process is gone, or whose id now belongs to a later process, is not. Keys
+# of older code carry no start time, and the oldest no process id: such a key is in use while it was written
+# in the last 10 minutes, which is far longer than a run.
+function Sweep-KeyInUse([string]$name) {
+    if ($name -match '^sweep\.(\d+)\.(\d+)\.') {
+        $owner = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+        return $owner -and $owner.StartTime.ToFileTimeUtc() -eq [long]$Matches[2]
+    }
+    if (-not ('DsmVerify.Registry' -as [type])) {
+        Add-Type -Namespace DsmVerify -Name Registry -MemberDefinition '[DllImport("advapi32.dll", CharSet = CharSet.Unicode)] public static extern int RegQueryInfoKey(IntPtr key, IntPtr className, IntPtr classLength, IntPtr reserved, IntPtr subKeys, IntPtr maxSubKeyLength, IntPtr maxClassLength, IntPtr values, IntPtr maxValueNameLength, IntPtr maxValueLength, IntPtr securityDescriptor, out long lastWriteTime);'
+    }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Software\DiscordStreamMute.Tests\$name")
+    if (-not $key) { return $false }
+    try {
+        $written = 0L
+        if ([DsmVerify.Registry]::RegQueryInfoKey($key.Handle.DangerousGetHandle(), [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$written) -ne 0) { return $true }
+        return ([DateTime]::UtcNow - [DateTime]::FromFileTimeUtc($written)).TotalMinutes -lt 10
+    }
+    finally { $key.Close() }
+}
+
 # Two runs that sweep stale tray entries at the same moment, as two test runs on one PC may, must both
 # finish: an entry the other run removed first is skipped. Under a scratch key, never Explorer's own, named
-# after this run's process. A run that was killed leaves its key behind, so the keys of runs whose process
-# is gone are removed first. A key named before keys carried a process id has no owner to look for.
+# after this run's process. A run that was killed leaves its key behind, so keys no run uses are removed first.
 function Test-SweepRace {
     $tests = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DiscordStreamMute.Tests')
     if ($tests) {
         $names = $tests.GetSubKeyNames()
         $tests.Close()
         foreach ($name in $names) {
-            if ($name -notmatch '^sweep\.') { continue }
-            if ($name -match '^sweep\.(\d+)\.' -and (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue)) { continue }
+            if ($name -notmatch '^sweep\.' -or (Sweep-KeyInUse $name)) { continue }
             [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree("Software\DiscordStreamMute.Tests\$name", $false)
             Write-Host "Removed HKCU\Software\DiscordStreamMute.Tests\$name, which a stopped run left behind."
         }
     }
-    $key = "HKCU:\Software\DiscordStreamMute.Tests\sweep.$PID." + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $started = (Get-Process -Id $PID).StartTime.ToFileTimeUtc()
+    $key = "HKCU:\Software\DiscordStreamMute.Tests\sweep.$PID.$started." + [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $gone = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N') + '\gone.exe')
     $count = 1500
     $created = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($key.Substring(6))
