@@ -257,7 +257,7 @@ Discord.
 
 | Check | What it proves |
 |---|---|
-| `.\tools\verify.ps1 -Unit` | Every status sentence, row state and button, from fixtures, and the window's world over scratch copies of `settings.txt`, with Windows audio made to fail. Also that this table lists every check `verify.ps1` has. |
+| `.\tools\verify.ps1 -Unit` | Every status sentence, row state and button, from fixtures, and the window's world over scratch copies of `settings.txt`, with Windows audio made to fail. Also that this table has a row for every check `verify.ps1` has, and that two runs can sweep stale tray entries at the same time. |
 | `.\tools\verify.ps1 -Shots` | The window's pixels for every state, dark and light, at 100% and 150%. |
 | `.\tools\verify.ps1 -Soak` | One window through thousands of snapshots, theme and DPI changes and 40 open and close cycles, failing when GDI or USER objects, private bytes or threads keep growing. |
 | `.\tools\verify.ps1 -Live` | The built exe end to end from a scratch copy: its watcher, its window driven through MSAA, and a silent probe in Discord's place. |

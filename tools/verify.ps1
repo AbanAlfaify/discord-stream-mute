@@ -9,7 +9,8 @@
 #   .\tools\verify.ps1 -Unit              Build the test exe and run the presenter tests against the fixtures,
 #                                         then the window's LiveWorld over scratch copies in %TEMP%, reading
 #                                         Windows audio only and making it fail on demand. Also fails when the
-#                                         README's list of checks leaves out a check this script has.
+#                                         README's checks table has no row for a check this script has, and when
+#                                         two sweeps of stale tray entries at once do not both finish.
 #   .\tools\verify.ps1 -Shots             Open the real window over every fixture, dark and light, at 100% and 150%,
 #                                         capture each with PrintWindow into -ShotsDir, check that the client corners
 #                                         and caption are the Ground token and that no row moves when one is clicked,
@@ -208,13 +209,59 @@ function Build-Tests {
     return (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\DiscordStreamMute.Tests.exe')).Path
 }
 
+# The checks the README's table of checks has no row for. A mention elsewhere in the README is not a row.
+function Missing-Rows([string]$readme) {
+    return @($checks | Where-Object { $readme -notmatch ('(?m)^\| `\.\\tools\\verify\.ps1 -' + $_ + '`') })
+}
+
 function Test-Unit([string]$testsExe) {
     & $testsExe unit | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "the presenter tests failed (exit code $LASTEXITCODE)" }
     $readme = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\README.md'))
-    $missing = @($checks | Where-Object { $readme -notmatch ('verify\.ps1 -' + $_ + '\b') })
-    if ($missing.Count -gt 0) { Fail "README.md does not list .\tools\verify.ps1 -$($missing -join ', -')" }
-    else { Write-Host "README.md lists every check: -$($checks -join ', -')." }
+    $missing = Missing-Rows $readme
+    if ($missing.Count -gt 0) { Fail "README.md's checks table has no row for .\tools\verify.ps1 -$($missing -join ', -')" }
+    else { Write-Host "README.md's checks table has a row for every check: -$($checks -join ', -')." }
+    foreach ($check in $checks) {
+        $without = (($readme -split "`n") | Where-Object { $_ -notmatch ('^\| `\.\\tools\\verify\.ps1 -' + $check + '`') }) -join "`n"
+        if ((Missing-Rows $without) -notcontains $check) { Fail "the README check does not notice that the -$check row is gone" }
+    }
+    Test-SweepRace
+}
+
+# Two runs that sweep stale tray entries at the same moment, as two test runs on one PC may, must both
+# finish: an entry the other run removed first is skipped. Under a scratch key, never Explorer's own.
+function Test-SweepRace {
+    $key = 'HKCU:\Software\DiscordStreamMute.Tests\sweep.' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+    $gone = Join-Path ([IO.Path]::GetTempPath()) ('DiscordStreamMute.verify.' + [Guid]::NewGuid().ToString('N') + '\gone.exe')
+    $count = 1500
+    $created = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($key.Substring(6))
+    try {
+        for ($i = 0; $i -lt $count; $i++) {
+            $entry = $created.CreateSubKey("$i")
+            $entry.SetValue('ExecutablePath', $gone)
+            $entry.Close()
+        }
+        $start = [DateTime]::UtcNow.AddSeconds(3).Ticks
+        $sweep = ". '$PSScriptRoot\TrayEntries.ps1'; `$ErrorActionPreference = 'Stop'; while ([DateTime]::UtcNow.Ticks -lt $start) { }; try { Remove-StaleTrayEntries '$key' | Out-Null; exit 0 } catch { [Console]::Error.WriteLine(`$_); exit 3 }"
+        $runs = @(1, 2 | ForEach-Object { Start-Process powershell.exe -ArgumentList '-NoProfile', '-Command', $sweep -WindowStyle Hidden -PassThru })
+        # Without a handle taken now, PowerShell cannot read the exit code later.
+        $runs | ForEach-Object { $null = $_.Handle }
+        $runs | ForEach-Object { $_.WaitForExit(120000) | Out-Null }
+        $codes = ($runs | ForEach-Object { $_.ExitCode }) -join ' and '
+        $left = $created.SubKeyCount
+        if ($codes -ne '0 and 0' -or $left -ne 0) { Fail "two sweeps at once exited $codes and left $left of $count stale entries" }
+        else { Write-Host "Two sweeps at once both finished and left none of $count stale entries." }
+    }
+    finally {
+        $created.Close()
+        [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($key.Substring(6), $false)
+        $tests = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\DiscordStreamMute.Tests')
+        if ($tests) {
+            $empty = $tests.SubKeyCount -eq 0 -and $tests.ValueCount -eq 0
+            $tests.Close()
+            if ($empty) { [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKey('Software\DiscordStreamMute.Tests', $false) }
+        }
+    }
 }
 
 # The test windows open off every screen, never activated and without a taskbar button, so a run
