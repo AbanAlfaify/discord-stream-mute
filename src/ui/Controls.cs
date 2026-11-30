@@ -107,7 +107,7 @@ namespace DiscordStreamMute
             g.Clear(t.Ground);
             Rectangle face = Face;
             float radius = m.Pxf(4);
-            Color text = t.Accent;
+            Color text = t.Link;
             if (Kind == ButtonKind.Primary)
             {
                 Glyphs.FillRounded(g, hover ? t.AccentHover : t.Accent, face, radius);
@@ -294,7 +294,7 @@ namespace DiscordStreamMute
 
         public static Color StateColor(RowState state, Theme t)
         {
-            if (state == RowState.Muted) return t.Accent;
+            if (state == RowState.Muted) return t.Link;
             if (state == RowState.NotMuted || state == RowState.Paused) return t.Text2;
             return t.Text3;
         }
@@ -921,12 +921,19 @@ namespace DiscordStreamMute
             Controls.Add(Box);
         }
 
-        public void Restyle(Font font)
+        public void Restyle()
         {
-            Box.Font = font;
             Box.BackColor = skin.Theme.Field;
             Box.ForeColor = skin.Theme.Text;
+            Invalidate();
+        }
+
+        // False when the box kept its font because the new one equals it.
+        public bool SetFont(Font font)
+        {
+            Box.Font = font;
             Arrange();
+            return ReferenceEquals(Box.Font, font);
         }
 
         protected override void OnResize(EventArgs e)
@@ -1110,10 +1117,17 @@ namespace DiscordStreamMute
             foreach (Control c in controls) yield return c;
         }
 
-        public void Restyle(Font font)
+        public void Restyle()
         {
-            input.Restyle(font);
+            input.Restyle();
+            Invalidate(true);
+        }
+
+        public bool SetFont(Font font)
+        {
+            bool taken = input.SetFont(font);
             Arrange();
+            return taken;
         }
 
         // Right-aligned to the face edge at Width - inset. Names are painted,

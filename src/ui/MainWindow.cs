@@ -54,6 +54,7 @@ namespace DiscordStreamMute
         private WindowView view;
         private bool revealWanted, revealed;
         private Font boxFont;
+        private IntPtr captionIcon;
         private int titleTop, hintTop, toggleTop, footerTop, tallestStatus;
 
         // Raised after each snapshot is on screen. The test exe waits on it.
@@ -114,6 +115,7 @@ namespace DiscordStreamMute
             openLog.Click += delegate { Send(Command.Of(CommandKind.OpenLog)); };
             Controls.AddRange(new Control[] { status, list, apps, startup, openLog });
 
+            Refont();
             Restyle();
             SizeToDesign();
             revealAnyway.Interval = 1000;
@@ -318,27 +320,23 @@ namespace DiscordStreamMute
             if (dx != 0 || dy != 0) ClientSize = new Size(ClientSize.Width + dx, ClientSize.Height + dy);
         }
 
-        // Theme colors into the caption through DWM, and the TextBox's font and colors.
+        // Theme colors into the caption through DWM, the caption glyph, and the TextBox's colors.
         private void Restyle()
         {
             Theme t = skin.Theme;
             BackColor = t.Ground;
-            if (!t.HighContrast)
-            {
-                int dark = t.IsDark ? 1 : 0;
-                int round = 2;
-                int caption = ColorRef(t.Ground), text = ColorRef(t.Text2), border = ColorRef(t.Line);
-                Native.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
-                Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
-                Native.DwmSetWindowAttribute(Handle, 35, ref caption, 4);
-                Native.DwmSetWindowAttribute(Handle, 36, ref text, 4);
-                Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
-            }
-            Font old = boxFont;
-            try { boxFont = Font.FromHfont(skin.Ink.Handle(TextRole.Body)); }
-            catch (ArgumentException) { boxFont = new Font("Segoe UI", skin.M.Px(14), GraphicsUnit.Pixel); }
-            apps.Restyle(boxFont);
-            if (old != null) old.Dispose();
+            int dark = t.IsDark && !t.HighContrast ? 1 : 0;
+            int round = 2;
+            int caption = ColorRef(t.Ground), text = ColorRef(t.Text2), border = ColorRef(t.Line);
+            // High contrast hands the caption back to Windows, also after a live switch from dark.
+            if (t.HighContrast) caption = text = border = unchecked((int)0xFFFFFFFF);
+            Native.DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+            Native.DwmSetWindowAttribute(Handle, 33, ref round, 4);
+            Native.DwmSetWindowAttribute(Handle, 35, ref caption, 4);
+            Native.DwmSetWindowAttribute(Handle, 36, ref text, 4);
+            Native.DwmSetWindowAttribute(Handle, 34, ref border, 4);
+            SetCaptionIcon();
+            apps.Restyle();
             Invalidate(true);
         }
 
@@ -347,13 +345,50 @@ namespace DiscordStreamMute
             return c.R | (c.G << 8) | (c.B << 16);
         }
 
-        private void Rescale(int dpi)
+        // C-System's bare app glyph in the theme's text and accent, at the
+        // caption's icon size. The exe, taskbar and Start keep the tiled app.ico.
+        private void SetCaptionIcon()
+        {
+            int size = Native.GetSystemMetricsForDpi(49, skin.M.Dpi);   // SM_CXSMICON
+            if (size <= 0) size = skin.M.Px(16);
+            IntPtr next;
+            using (Bitmap b = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(b))
+                {
+                    g.Clear(Color.Transparent);
+                    Glyphs.Draw(g, Glyph.App, new RectangleF(0, 0, size, size), skin.Theme.Text, skin.Theme.Accent);
+                }
+                next = b.GetHicon();
+            }
+            Native.SendMessage(Handle, 0x0080, IntPtr.Zero, next);   // WM_SETICON, ICON_SMALL
+            if (captionIcon != IntPtr.Zero) Native.DestroyIcon(captionIcon);
+            captionIcon = next;
+        }
+
+        // The TextBox's font depends only on the DPI. Control.Font keeps a
+        // font equal to the one it holds, so the new one is kept only if taken.
+        private void Refont()
+        {
+            Font next;
+            try { next = Font.FromHfont(skin.Ink.Handle(TextRole.Body)); }
+            catch (ArgumentException) { next = new Font("Segoe UI", skin.M.Px(14), GraphicsUnit.Pixel); }
+            if (apps.SetFont(next))
+            {
+                if (boxFont != null) boxFont.Dispose();
+                boxFont = next;
+            }
+            else next.Dispose();
+        }
+
+        internal void Rescale(int dpi)
         {
             Ink old = skin.Ink;
             skin.M = new Metrics(dpi);
             skin.Ink = new Ink(dpi);
             old.Dispose();
             tallestStatus = 0;
+            Refont();
             Restyle();
             SizeToDesign();
             list.Arrange();
@@ -363,8 +398,11 @@ namespace DiscordStreamMute
 
         private void Retheme()
         {
-            if (options.Theme != null) return;
-            Theme next = Theme.Current();
+            if (options.Theme == null) ApplyTheme(Theme.Current());
+        }
+
+        internal void ApplyTheme(Theme next)
+        {
             if (next.Name == skin.Theme.Name && !next.HighContrast) return;
             skin.Theme = next;
             Restyle();
@@ -421,6 +459,8 @@ namespace DiscordStreamMute
                 if (boxFont != null) boxFont.Dispose();
                 skin.Ink.Dispose();
             }
+            if (captionIcon != IntPtr.Zero) Native.DestroyIcon(captionIcon);
+            captionIcon = IntPtr.Zero;
             base.Dispose(disposing);
         }
     }
