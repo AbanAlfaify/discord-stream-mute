@@ -90,8 +90,10 @@ folder, starts the watcher, and opens the window. You can delete the
 downloaded copy afterwards.
 
 To upgrade, download the new exe and double-click it. An upgrade keeps your
-devices, your apps, and your choice for Start with Windows. That includes an
-upgrade from version 1.1, which had its three devices built in.
+devices and your apps, also from version 1.1, which had its three devices
+built in. It keeps your choice for Start with Windows too, unless the Start
+menu entry was deleted while Start with Windows was off. Such an install
+counts as a first one and turns Start with Windows on.
 
 From source, run `.\build.ps1 -Install`. Nothing needs to be installed first,
 because the C# compiler it uses ships with Windows.
