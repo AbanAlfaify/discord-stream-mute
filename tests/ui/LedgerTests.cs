@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Generic;
+
+namespace DiscordStreamMute.Tests
+{
+    // The review's ledger and status cases: patterns that cover unplugged
+    // devices, the fold that opened itself, gaps in reading, and the copy.
+    internal static partial class PresenterTests
+    {
+        private static DeviceSnapshot Find(FixtureWorld world, string pickName)
+        {
+            return world.Model.Devices.Find(delegate(DeviceSnapshot d) { return d.PickName == pickName; });
+        }
+
+        // settings.txt holds "Headphones (*)", which covers both Headphones.
+        // DevicePicker.List gives the unplugged Arctis no row: the pattern
+        // still covers the connected XLR.
+        private static void SharedPatternUnplugged()
+        {
+            FixtureWorld world = FixtureWorld.Create("on");
+            world.Model.SavedDevices.Clear();
+            world.Model.SavedDevices.Add("Headphones (*)");
+            world.Model.SavedDevices.Add(FixtureWorld.WaveXlr);
+            foreach (string name in new[] { FixtureWorld.Arctis, FixtureWorld.HeadphonesXlr })
+            {
+                Find(world, name).CoveredBy.Clear();
+                Find(world, name).CoveredBy.Add("Headphones (*)");
+            }
+            RowLedger ledger = new RowLedger();
+            Show(world, ledger, false);
+            world.Model.Devices.Remove(Find(world, FixtureWorld.Arctis));
+            WindowView v = Show(world, ledger, false);
+            RowView arctis = Row(v, "Headphones (Arctis");
+            True(arctis.Checked, "the Arctis stays ticked: the pattern will mute it again");
+            Equal("Not connected", arctis.StateText, "and reads Not connected");
+            Status(v, "On", "Discord stays muted on 2 playback devices.",
+                "Headphones (Arctis Nova Pro Wireless) is not connected. It will be muted again when it comes back.", null, "Pause muting", null);
+
+            world.Model.SavedDevices.Remove("Headphones (*)");
+            Find(world, FixtureWorld.HeadphonesXlr).CoveredBy.Clear();
+            Find(world, FixtureWorld.HeadphonesXlr).Picked = false;
+            False(Row(Show(world, ledger, false), "Headphones (Arctis").Checked, "once the pattern is gone it is unticked");
+        }
+
+        // settings.txt holds "Headphones (*Arctis*)", which covers only the
+        // Arctis. Unplugged, DevicePicker.List lists the entry itself.
+        private static void WildcardUnplugged()
+        {
+            const string pattern = "Headphones (*Arctis*)";
+            FixtureWorld world = FixtureWorld.Create("on");
+            world.Model.SavedDevices.Remove(FixtureWorld.Arctis);
+            world.Model.SavedDevices.Add(pattern);
+            Find(world, FixtureWorld.Arctis).CoveredBy.Clear();
+            Find(world, FixtureWorld.Arctis).CoveredBy.Add(pattern);
+            RowLedger ledger = new RowLedger();
+            List<string> before = Keys(Show(world, ledger, false));
+
+            world.Model.Devices.Remove(Find(world, FixtureWorld.Arctis));
+            DeviceSnapshot entry = new DeviceSnapshot();
+            entry.Key = DeviceKey.FromPattern(pattern);
+            entry.PickName = pattern;
+            DeviceSnapshot.SplitName(pattern, out entry.Name, out entry.Adapter);
+            entry.Picked = true;
+            entry.Audio = DiscordAudio.None;
+            entry.CoveredBy.Add(pattern);
+            world.Model.Devices.Add(entry);
+            WindowView v = Show(world, ledger, false);
+            Equal(string.Join(",", before.ToArray()), string.Join(",", Keys(v).ToArray()), "no new row for the saved pattern");
+            RowView arctis = Row(v, "Headphones (Arctis Nova Pro Wireless)");
+            True(arctis.Checked, "the Arctis row stays ticked");
+            Equal("Not connected", arctis.StateText, "and reads Not connected");
+            Equal("Headphones (Arctis Nova Pro Wireless) is not connected. It will be muted again when it comes back.", v.Status.Sub, "the status names the device");
+
+            world.Model.Devices.Remove(entry);
+            world.Model.SavedDevices.Remove(pattern);
+            False(Row(Show(world, ledger, false), "Headphones (Arctis Nova Pro Wireless)").Checked, "unpicked once the pattern is removed");
+        }
+
+        // Discord is closed when the window opens, so every row is in the
+        // open fold. Then a headset where Discord plays is plugged in.
+        private static void FoldStaysOpen()
+        {
+            FixtureWorld world = FixtureWorld.Create("first-run");
+            world.Model.Devices.ForEach(delegate(DeviceSnapshot d) { d.Audio = DiscordAudio.None; });
+            RowLedger ledger = new RowLedger();
+            True(Show(world, ledger, false).Expanded, "the fold opens itself");
+            DeviceSnapshot usb = new DeviceSnapshot();
+            usb.Key = DeviceKey.FromName("Headset (USB Audio)");
+            usb.PickName = "Headset (USB Audio)";
+            DeviceSnapshot.SplitName(usb.PickName, out usb.Name, out usb.Adapter);
+            usb.Connected = true;
+            usb.Audio = DiscordAudio.NotMuted;
+            world.Model.Devices.Add(usb);
+            WindowView v = Show(world, ledger, false);
+            Equal(1, v.Top.Count, "the headset goes on top");
+            True(v.Expanded, "the fold stays open");
+            Equal(13, new List<RowView>(v.AllRows).Count, "no row disappears");
+            Equal("Show fewer", v.FoldLabel, "and it can now be closed");
+        }
+
+        // The window stops reading while minimized or while a command runs.
+        private static void NotAppliedAfterGap()
+        {
+            FixtureWorld world = FixtureWorld.Create("on");
+            Find(world, FixtureWorld.Arctis).Audio = DiscordAudio.NotMuted;
+            RowLedger ledger = new RowLedger();
+            DateTime t = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+            Snapshot s = world.Read();
+            ledger.Observe(s, t);
+            ledger.Observe(s, t.AddSeconds(120));
+            Equal("On", Presenter.Present(s, ledger).Status.Eyebrow, "two moments two minutes apart are not six seconds unmuted");
+            for (int i = 121; i <= 127; i++) ledger.Observe(s, t.AddSeconds(i));
+            Equal("Not working", Presenter.Present(s, ledger).Status.Eyebrow, "seven seconds of reads after the gap are");
+        }
+
+        private static void AudioProblemWhilePaused()
+        {
+            FixtureWorld world = FixtureWorld.Create("paused");
+            world.Model.AudioProblem = "Scan failed: the audio service did not answer (0x8889000A).";
+            Status(Show(world, new RowLedger(), false), "Not working", "The Windows audio service is not responding.",
+                "Muting is paused. When you resume, it starts again as soon as the service is back.", "Resume muting", null, "Open log");
+        }
+
+        // "Unpick Voice chat" from the status while Voice chat sits in the closed fold.
+        private static void PendingInClosedFold()
+        {
+            FixtureWorld world = FixtureWorld.Create("on");
+            RowLedger ledger = new RowLedger();
+            Snapshot first = world.Read();
+            ledger.Observe(first, DateTime.UtcNow);
+            ledger.Sent(Command.Pick("Music (Elgato Virtual Audio)"), 1);
+            Equal("Discord stays muted on 4 playback devices.", Presenter.Present(first, ledger).Status.Headline, "the folded row's click counts at once");
+            ledger.SetFold(true);
+            True(Row(Presenter.Present(first, ledger), "Music (").Checked, "and the row is ticked when the fold opens");
+        }
+
+        private static void SpokenOnce()
+        {
+            Equal("Paused. Discord is not muted anywhere. Your 3 playback devices will be muted again when you resume, or the next time you sign in.",
+                Show("paused").Status.Spoken, "paused");
+            Equal("On. Discord stays muted on 3 playback devices. Nothing needs your attention.", Show("on").Status.Spoken, "on");
+        }
+    }
+}

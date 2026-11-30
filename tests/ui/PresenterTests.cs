@@ -27,7 +27,7 @@ namespace DiscordStreamMute.Tests
             Test("audio failing", AudioFailing);
             Test("settings unreadable", SettingsUnreadable);
             Test("a command problem: StillCovered", StillCovered);
-            Test("a command problem: watcher busy, and a failed command", OtherCommandProblems);
+            Test("a command problem: watcher busy on a device and on an app, and a failed command", OtherCommandProblems);
             Test("several apps", SeveralApps);
             Test("the fold and its groups", Fold);
             Test("the fold opens when nothing is on top", FoldOpensWhenTopEmpty);
@@ -40,6 +40,13 @@ namespace DiscordStreamMute.Tests
             Test("not applied after six seconds", NotApplied);
             Test("app names", AppNames);
             Test("device names", Names);
+            Test("a device under a shared pattern stays picked when unplugged", SharedPatternUnplugged);
+            Test("a device under its own wildcard keeps its row when unplugged", WildcardUnplugged);
+            Test("the fold that opened itself stays open when a row joins the top", FoldStaysOpen);
+            Test("a gap in reading restarts the not-applied clock", NotAppliedAfterGap);
+            Test("an audio problem while paused keeps Resume muting", AudioProblemWhilePaused);
+            Test("the Paused status says Paused once", SpokenOnce);
+            Test("a click on a row in the closed fold is pending too", PendingInClosedFold);
             Test("closing runs a command clicked during a Read", PumpCloseRunsQueued);
             Test("closing waits for a running command and the ones behind it", PumpCloseWaitsForRunningCommand);
             Test("a double click on a status button runs once", PumpDropsDoubleClick);
@@ -79,8 +86,9 @@ namespace DiscordStreamMute.Tests
         private static WindowView Show(FixtureWorld world, RowLedger ledger, bool expanded)
         {
             Snapshot s = world.Read();
+            if (expanded) ledger.SetFold(true);
             ledger.Observe(s, DateTime.UtcNow);
-            return Presenter.Present(s, ledger, expanded);
+            return Presenter.Present(s, ledger);
         }
 
         private static WindowView Show(string fixture)
@@ -284,8 +292,17 @@ namespace DiscordStreamMute.Tests
             world.Do(Command.Unpick(FixtureWorld.Arctis));
             WindowView v = Show(world, ledger, false);
             Equal(StatusKind.CheckThis, v.Status.Kind, "kind");
-            Status(v, "Check this", "Headphones is still picked.",
+            Status(v, "Check this", "Headphones (Arctis Nova Pro Wireless) is still picked.",
                 "It is covered by the pattern Headphones (*) in settings.txt. Remove that line to unpick it.", null, "Pause muting", null);
+
+            FixtureWorld many = FixtureWorld.Create("still-covered");
+            many.Model.CommandProblem.Patterns.Add("*Arctis*");
+            many.Model.CommandProblem.Patterns.Add("*Wireless)");
+            Equal("It is covered by the patterns Headphones (*), *Arctis* and *Wireless) in settings.txt. Remove those lines to unpick it.",
+                Show(many, new RowLedger(), false).Status.Sub, "several patterns");
+            FixtureWorld game = FixtureWorld.Create("still-covered");
+            game.Model.CommandProblem.Device = "Game (Elgato Virtual Audio)";
+            Equal("Game is still picked.", Show(game, new RowLedger(), false).Status.Headline, "a name no other row has stays short");
             True(Row(v, "Headphones (Arctis").Checked, "the row stays ticked");
 
             FixtureWorld paused = FixtureWorld.Create("still-covered");
@@ -299,8 +316,17 @@ namespace DiscordStreamMute.Tests
             busy.Model.CommandProblem = new CommandProblem();
             busy.Model.CommandProblem.Kind = CommandProblemKind.WatcherBusy;
             busy.Model.CommandProblem.Device = FixtureWorld.HeadphonesXlr;
-            Status(Show(busy, new RowLedger(), false), "Check this", "Headphones is unpicked.",
+            Status(Show(busy, new RowLedger(), false), "Check this", "Headphones (Elgato Wave:XLR) is unpicked.",
                 "Discord Stream Mute was busy and may have muted Discord there once more. If you cannot hear it, unmute Discord in the volume mixer.",
+                null, "Pause muting", null);
+
+            FixtureWorld busyApp = FixtureWorld.Create("several-apps");
+            busyApp.Model.Apps.Remove("obs64");
+            busyApp.Model.CommandProblem = new CommandProblem();
+            busyApp.Model.CommandProblem.Kind = CommandProblemKind.WatcherBusy;
+            busyApp.Model.CommandProblem.App = "obs64";
+            Status(Show(busyApp, new RowLedger(), false), "Check this", "obs64 is removed.",
+                "Discord Stream Mute was busy and may have muted obs64 once more. If you cannot hear it, unmute it in the volume mixer.",
                 null, "Pause muting", null);
 
             FixtureWorld failed = FixtureWorld.Create("on");
@@ -447,26 +473,27 @@ namespace DiscordStreamMute.Tests
             first.CommandsDone = 0;
             ledger.Observe(first, DateTime.UtcNow);
             DeviceKey music = DeviceKey.FromName("Music (Elgato Virtual Audio)");
-            ledger.Expect(music, true, 1);
+            ledger.SetFold(true);
+            ledger.Sent(Command.Pick("Music (Elgato Virtual Audio)"), 1);
 
             Snapshot stale = world.Read();
             stale.CommandsDone = 0;
             ledger.Observe(stale, DateTime.UtcNow);
-            WindowView v = Presenter.Present(stale, ledger, true);
+            WindowView v = Presenter.Present(stale, ledger);
             True(Row(v, "Music (").Checked, "a snapshot from before the click keeps the tick");
             Equal("Discord stays muted on 4 playback devices.", v.Status.Headline, "and the status counts it");
 
             Snapshot refused = world.Read();
             refused.CommandsDone = 1;
             ledger.Observe(refused, DateTime.UtcNow);
-            False(Row(Presenter.Present(refused, ledger, true), "Music (").Checked, "the snapshot that counts the click decides");
+            False(Row(Presenter.Present(refused, ledger), "Music (").Checked, "the snapshot that counts the click decides");
 
-            ledger.Expect(music, true, 2);
+            ledger.Sent(Command.Pick("Music (Elgato Virtual Audio)"), 2);
             world.Do(Command.Pick("Music (Elgato Virtual Audio)"));
             Snapshot done = world.Read();
             done.CommandsDone = 2;
             ledger.Observe(done, DateTime.UtcNow);
-            True(Row(Presenter.Present(done, ledger, true), "Music (").Checked, "a confirmed pick stays ticked");
+            True(Row(Presenter.Present(done, ledger), "Music (").Checked, "a confirmed pick stays ticked");
             Equal(null, ledger.Wanted(music), "and is no longer pending");
         }
 
@@ -474,14 +501,14 @@ namespace DiscordStreamMute.Tests
         {
             FixtureWorld world = FixtureWorld.Create("on");
             RowLedger ledger = new RowLedger();
-            ledger.ExpectStartup(false, 1);
+            ledger.Sent(Command.StartWithWindows(false), 1);
             Snapshot stale = world.Read();
             ledger.Observe(stale, DateTime.UtcNow);
-            False(Presenter.Present(stale, ledger, false).StartsWithWindows, "the switch turns off at the click");
+            False(Presenter.Present(stale, ledger).StartsWithWindows, "the switch turns off at the click");
             Snapshot done = world.Read();
             done.CommandsDone = 1;
             ledger.Observe(done, DateTime.UtcNow);
-            True(Presenter.Present(done, ledger, false).StartsWithWindows, "then follows the world");
+            True(Presenter.Present(done, ledger).StartsWithWindows, "then follows the world");
         }
 
         private static void NotApplied()
@@ -492,17 +519,18 @@ namespace DiscordStreamMute.Tests
             DateTime t = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
             Snapshot s = world.Read();
             ledger.Observe(s, t);
-            Equal("On", Presenter.Present(s, ledger, false).Status.Eyebrow, "unmuted for a moment is still On");
-            ledger.Observe(s, t.AddSeconds(5));
-            Equal("On", Presenter.Present(s, ledger, false).Status.Eyebrow, "five seconds is still On");
+            Equal("On", Presenter.Present(s, ledger).Status.Eyebrow, "unmuted for a moment is still On");
+            for (int i = 1; i <= 5; i++) ledger.Observe(s, t.AddSeconds(i));
+            Equal("On", Presenter.Present(s, ledger).Status.Eyebrow, "five seconds is still On");
+            ledger.Observe(s, t.AddSeconds(6));
             ledger.Observe(s, t.AddSeconds(7));
-            WindowView v = Presenter.Present(s, ledger, false);
+            WindowView v = Presenter.Present(s, ledger);
             Status(v, "Not working", "Discord is not muted on Headphones (Arctis Nova Pro Wireless).", "Windows did not keep the mute.", "Try again", null, "Open log");
 
             world.Model.Watcher = WatcherStatus.Paused;
             Snapshot paused = world.Read();
             ledger.Observe(paused, t.AddSeconds(8));
-            Equal("Paused", Presenter.Present(paused, ledger, false).Status.Eyebrow, "a pause is not a failure");
+            Equal("Paused", Presenter.Present(paused, ledger).Status.Eyebrow, "a pause is not a failure");
         }
 
         private static void AppNames()
@@ -529,7 +557,8 @@ namespace DiscordStreamMute.Tests
             Equal(DeviceKey.FromName("Headphones (2- Elgato Wave:XLR)"), DeviceKey.FromName("headphones (Elgato Wave:XLR)"), "keys ignore the Windows counter and case");
             WindowView v = Show("on");
             Equal("Headphones (Arctis Nova Pro Wireless), Muted", Row(v, "Headphones (Arctis").SpokenName, "spoken name");
-            Equal("Discord voice chat plays here", Row(v, "Voice chat").SpokenHelp, "the unpicked Voice chat row says why it warns");
+            Equal("Voice chat (Elgato Virtual Audio), Discord voice chat plays here, Not muted", Row(v, "Voice chat").SpokenName,
+                "the unpicked Voice chat row says why it warns in its name, which UIA passes on");
         }
     }
 }

@@ -77,6 +77,13 @@ namespace DiscordStreamMute.Tests
                 return;
             }
             device.Picked = picked;
+            device.CoveredBy.Remove(pickName);
+            Model.SavedDevices.Remove(pickName);
+            if (picked)
+            {
+                device.CoveredBy.Add(pickName);
+                Model.SavedDevices.Add(pickName);
+            }
             Remute(device);
         }
 
@@ -140,10 +147,16 @@ namespace DiscordStreamMute.Tests
                 default: throw new ArgumentException("No fixture named " + fixture + ". Fixtures: " + string.Join(", ", Fixtures));
             }
 
+            s.SavedDevices.AddRange(picked);
+            if (world.CoveringPattern != null) s.SavedDevices.Add(world.CoveringPattern);
             foreach (string name in Names)
             {
                 if (gone.Contains(name) || away.Contains(name)) continue;
                 s.Devices.Add(Device(name, picked.Contains(name), true, s));
+            }
+            foreach (DeviceSnapshot d in s.Devices)
+            {
+                if (world.Covered.Contains(d.PickName)) d.CoveredBy.Add(world.CoveringPattern);
             }
             // DevicePicker.List puts saved devices that are not connected after the connected ones.
             foreach (string name in away)
@@ -160,6 +173,7 @@ namespace DiscordStreamMute.Tests
             d.PickName = fullName;
             DeviceSnapshot.SplitName(fullName, out d.Name, out d.Adapter);
             d.Picked = picked;
+            if (picked) d.CoveredBy.Add(fullName);
             d.Connected = connected;
             d.VoiceOutput = fullName == VoiceChat;
             bool plays = Array.IndexOf(DiscordPlays, fullName) >= 0;
@@ -187,6 +201,7 @@ namespace DiscordStreamMute.Tests
                 c.CommandProblem.Device = s.CommandProblem.Device;
                 c.CommandProblem.Patterns = new List<string>(s.CommandProblem.Patterns);
                 c.CommandProblem.Message = s.CommandProblem.Message;
+                c.CommandProblem.App = s.CommandProblem.App;
             }
             foreach (DeviceSnapshot d in s.Devices)
             {
@@ -199,8 +214,10 @@ namespace DiscordStreamMute.Tests
                 e.Connected = d.Connected;
                 e.Audio = d.Audio;
                 e.VoiceOutput = d.VoiceOutput;
+                e.CoveredBy = new List<string>(d.CoveredBy);
                 c.Devices.Add(e);
             }
+            c.SavedDevices = new List<string>(s.SavedDevices);
             c.Apps = new List<string>(s.Apps);
             c.StartsWithWindows = s.StartsWithWindows;
             c.Version = s.Version;

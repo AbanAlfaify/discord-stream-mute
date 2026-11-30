@@ -52,7 +52,6 @@ namespace DiscordStreamMute
         private readonly System.Windows.Forms.Timer revealAnyway = new System.Windows.Forms.Timer();
         private Snapshot last;
         private WindowView view;
-        private bool expanded;
         private bool revealWanted, revealed;
         private Font boxFont;
         private int titleTop, hintTop, toggleTop, footerTop, tallestStatus;
@@ -95,7 +94,7 @@ namespace DiscordStreamMute
             list.RowToggled += delegate(RowView row) { Send(row.Checked ? Command.Unpick(row.PickName) : Command.Pick(row.PickName)); };
             list.FoldToggled += delegate
             {
-                expanded = !view.Expanded;
+                ledger.SetFold(!view.Expanded);
                 Present();
             };
             apps = new AppsLine(skin);
@@ -232,7 +231,7 @@ namespace DiscordStreamMute
         private void Present()
         {
             if (last == null) return;
-            Apply(Presenter.Present(last, ledger, expanded));
+            Apply(Presenter.Present(last, ledger));
         }
 
         private void Apply(WindowView next)
@@ -249,15 +248,7 @@ namespace DiscordStreamMute
 
         private void Send(Command command)
         {
-            int number = pump.Send(command);
-            if ((command.Kind == CommandKind.Pick || command.Kind == CommandKind.Unpick) && view != null)
-            {
-                foreach (RowView row in view.AllRows)
-                {
-                    if (row.PickName == command.Text) ledger.Expect(row.Key, command.Kind == CommandKind.Pick, number);
-                }
-            }
-            if (command.Kind == CommandKind.StartWithWindows) ledger.ExpectStartup(command.On, number);
+            ledger.Sent(command, pump.Send(command));
             Present();
         }
 
