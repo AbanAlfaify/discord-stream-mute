@@ -53,8 +53,16 @@ namespace DiscordStreamMute
                     case "list": ShowList(output, OneShot(a, output, null), notConnected); break;
                     case "once":
                         Settings once = OneShot(a, output, null);
-                        if (once == null) exitCode = 1;
-                        else Act(output, once, Audio.ActionMute, notConnected);
+                        if (once == null)
+                        {
+                            exitCode = 1;
+                            break;
+                        }
+                        if (WatcherLink.Send(WatcherRequest.Query) == WatcherStatus.Paused)
+                        {
+                            output.AppendLine("Warning: the watcher is paused and may unmute Discord again. Use --resume first.");
+                        }
+                        Act(output, once, Audio.ActionMute, notConnected);
                         break;
                     case "unmute":
                         Settings unmute = OneShot(a, output, null);
@@ -322,15 +330,20 @@ namespace DiscordStreamMute
         private static int Ask(StringBuilder o, WatcherRequest request)
         {
             WatcherStatus status = WatcherLink.Send(request);
-            if (request == WatcherRequest.Pause && (status == WatcherStatus.Muting || status == WatcherStatus.Failing))
+            if (request == WatcherRequest.Pause && status == WatcherStatus.Muting)
             {
                 o.AppendLine("Not paused: Windows did not unmute everything, so muting goes on. --status shows the log.");
+                return 1;
+            }
+            if (request == WatcherRequest.Pause && status == WatcherStatus.Failing)
+            {
+                o.AppendLine("Not paused: the pause did not go through, and the watcher is not working. --status shows why.");
                 return 1;
             }
             switch (status)
             {
                 case WatcherStatus.Paused:
-                    o.AppendLine("Paused. Discord is not muted on the picked devices until --resume, or until the watcher starts again at the next sign-in.");
+                    o.AppendLine("Paused. The watcher mutes nothing until --resume, or until it starts again at the next sign-in. --status shows what is muted now.");
                     return 0;
                 case WatcherStatus.Muting:
                     o.AppendLine("Muting. Discord stays muted on the picked devices.");
@@ -355,7 +368,7 @@ namespace DiscordStreamMute
             switch (status)
             {
                 case WatcherStatus.Muting: state = "running, muting"; break;
-                case WatcherStatus.Paused: state = "running, paused: Discord is not muted on the picked devices until --resume or the next sign-in"; break;
+                case WatcherStatus.Paused: state = "running, paused: mutes nothing until --resume or the next sign-in"; break;
                 case WatcherStatus.Failing: state = "running, not working: the log below says why"; break;
                 case WatcherStatus.NotResponding: state = "not responding: --stop ends it (from an administrator terminal, if it was started as administrator)"; break;
                 default: state = "not running"; break;
@@ -404,7 +417,7 @@ namespace DiscordStreamMute
             o.AppendLine("  --list        Every playback device and the apps on it, plus saved devices that are not connected.");
             o.AppendLine("  --add-device \"<name or pattern>\"      Pick a device to mute on.");
             o.AppendLine("  --remove-device \"<name or pattern>\"   Unpick it, and unmute the apps where they play on it now.");
-            o.AppendLine("  --pause       Unmute on the picked devices, and keep unmuting there until --resume or the next sign-in.");
+            o.AppendLine("  --pause       Unmute on the picked devices, and mute nothing until --resume or the next sign-in.");
             o.AppendLine("  --resume      Mute again after --pause.");
             o.AppendLine("  --once        Mute once and exit.");
             o.AppendLine("  --stop        Stop the watcher until the next login.");

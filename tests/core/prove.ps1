@@ -297,10 +297,15 @@ function Scenario-Watcher([string]$device) {
     Check 'queries do not start a pass' (-not $disturbed -and $stateAfterQueries -eq 'NOT muted' -and $mutedAfterQueries -eq $muted -and $line -match '\[safety scan\]') $said
 
     $out = Run $exe @('--pause')
-    Check '--pause unmutes the probe' ((First-Line $out) -match '^Paused' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
-    Check '--status says paused' ((First-Line (Run $exe @('--status'))) -match 'running, paused') (First-Line (Run $exe @('--status')))
+    Check '--pause unmutes the probe, and says the watcher mutes nothing until --resume' ((First-Line $out) -match '^Paused\. The watcher mutes nothing until --resume' -and (Probe-State $dir) -eq 'NOT muted') (First-Line $out)
+    Check '--status says paused, and that the watcher mutes nothing' ((First-Line (Run $exe @('--status'))) -match 'running, paused: mutes nothing until --resume') (First-Line (Run $exe @('--status')))
     $ms = Wait-Until { (Log-Count $dir 'Tray icon shown \(paused\)') -gt 0 } 3000
     Check 'the tray icon is added while paused' ($ms -ge 0 -and (Tray-Entry $exe)) ("log: " + (Log-Lines $dir | Where-Object { $_ -match 'Tray icon' } | Select-Object -Last 1) + "; Windows lists the icon: " + (Tray-Entry $exe))
+    # The paused watcher has seen the probe's session not muted, so it leaves a mute set on it later alone.
+    $out = Run $exe @('--once')
+    Start-Sleep -Milliseconds 6000
+    $state = Probe-State $dir
+    Check '--once during a pause warns that the paused watcher may unmute, and its mute stands past a safety scan' ((First-Line $out) -match '^Warning: the watcher is paused and may unmute Discord again\. Use --resume first\.' -and $out -match 'muted just now' -and $state -eq 'muted') ((First-Line $out) + "; probe $state 6 s later")
     Run $exe @('--pause') | Out-Null
     Check '--pause twice is one pause' ((Log-Count $dir '  Paused\.') -eq 1) "'Paused.' lines in the log: $(Log-Count $dir '  Paused\.')"
 
@@ -585,7 +590,8 @@ function Scenario-Edges([string]$device) {
 
     $answer = Tests $dir @('send', 'pause')
     $said = First-Line (Run $exe @('--pause'))
-    Check 'a pause that cannot unmute is not a pause, and says so' ($answer -eq 'Failing' -and $said -match '^Not paused' -and (Log-Count $dir 'Not paused: ') -eq 2) "answer $answer; --pause says: $said; log: $(Log-Lines $dir | Where-Object { $_ -match 'Not paused' } | Select-Object -Last 1)"
+    $logged = Log-Lines $dir | Where-Object { $_ -match 'Not paused' } | Select-Object -Last 1
+    Check 'a pause that cannot unmute is not a pause, and says that the watcher is not working, not that muting goes on' ($answer -eq 'Failing' -and $said -match '^Not paused: the pause did not go through, and the watcher is not working\.' -and (Log-Count $dir 'Not paused: ') -eq 2 -and $logged -match 'still not working' -and $logged -notmatch 'Muting goes on') "answer $answer; --pause says: $said; log: $logged"
     Remove-Item -LiteralPath $flag
     $answer = Tests $dir @('send', 'pause')
     Check 'asking again pauses once the unmute works' ($answer -eq 'Paused' -and (Probe-State $dir $name) -eq 'NOT muted') "answer $answer, probe $(Probe-State $dir $name)"

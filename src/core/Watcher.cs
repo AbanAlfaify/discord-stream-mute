@@ -365,13 +365,13 @@ namespace DiscordStreamMute
             string problem = Pass("pause", WatcherMode.Paused, PauseLockWaitMs);
             if (problem != null)
             {
-                Log.Write("Not paused: " + problem + ". Muting goes on.");
+                Log.Write("Not paused: " + problem + (mode == WatcherMode.Failing ? ". The watcher is still not working." : ". Muting goes on."));
                 return;
             }
             mode = WatcherMode.Paused;
             failedPasses = 0;
             lastError = null;
-            Log.Write("Paused. Discord is not muted on the picked devices until it is resumed or the watcher starts again.");
+            Log.Write("Paused. The watcher mutes nothing until it is resumed or starts again.");
         }
 
         // Startup code and data are not needed again, so hand that memory back.

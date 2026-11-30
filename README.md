@@ -49,7 +49,7 @@ sentence under it, with the buttons that apply.
 |---|---|---|
 | On | Discord stays muted on the picked devices that are connected. | Pause muting |
 | Not set up | No device is picked yet. | |
-| Paused | You paused muting. Discord is not muted on the picked devices until you resume or sign in again. | Resume muting |
+| Paused | You paused muting. The watcher mutes nothing until you resume or sign in again. The headline says where Discord is still muted, if anywhere. | Resume muting |
 | Not working | The watcher has not been able to mute for about 10 seconds, is not running, or does not answer. Or Windows audio does not answer the window, Windows has kept Discord unmuted on a picked device for 6 seconds, or `settings.txt` cannot be used. | Try again, Start muting or Resume muting, and Open log. Only Open log when `settings.txt` cannot be used, or when Try again could not end a watcher that does not answer. |
 | Check this | Something needs a decision, such as `Voice chat` being picked, a device that a pattern in `settings.txt` still covers, or a change that did not go through. | Depends on the case, such as Unpick Voice chat and Pause muting |
 
@@ -119,7 +119,7 @@ PowerShell end the commands that print something with `| Out-Host`.
 | `--list` | Every playback device and the apps on it. Picked devices are marked `[x]`, and saved ones that are not connected are listed at the end. While `settings.txt` cannot be used, nothing is marked. |
 | `--add-device "<name or pattern>"` | Pick a device. Give a name from `--list`. |
 | `--remove-device "<name or pattern>"` | Unpick a device and unmute Discord where it plays on it now. A running watcher also ends the mute Windows keeps there, as [settings.txt](#settingstxt) says. A pattern must be written exactly as it is saved. |
-| `--pause` | Unmute Discord on the picked devices and keep it unmuted there, also in a session that opens during the pause, until `--resume` or the next sign-in. A tray icon shows while it is paused. If Windows leaves something muted, muting goes on and the command says so. |
+| `--pause` | Stop muting until `--resume` or the next sign-in. The watcher unmutes Discord on the picked devices as the pause starts. During the pause it also unmutes a Discord session that opens muted on them, and Discord on a device you tick. A mute set during the pause, by hand, by `--once` or by another copy, stands. A tray icon shows while it is paused. If Windows leaves something muted, the watcher is not paused and the command says so. |
 | `--resume` | Mute again after `--pause`. |
 | `--once` | Mute once and exit. |
 | `--stop` | Stop the watcher until the next login. A watcher that was started as administrator needs an administrator terminal. |
