@@ -103,10 +103,10 @@ namespace DiscordStreamMute
         // follows. Give it the Name of a row. Text with * or ? in it is a
         // pattern, which the command line allows: it is saved as it is, and
         // unpicking it removes only the saved entry with that exact text.
-        public static PickResult SetPicked(string nameOrPattern, bool picked)
+        public static PickResult SetPicked(Instance instance, string nameOrPattern, bool picked)
         {
             string text = Audio.CleanName(nameOrPattern);
-            return picked ? Pick(Instance.Self, text) : Unpick(Instance.Self, text);
+            return picked ? Pick(instance, text) : Unpick(instance, text);
         }
 
         private static PickResult Pick(Instance instance, string text)
@@ -216,9 +216,8 @@ namespace DiscordStreamMute
         // Adds or removes a process name, with or without ".exe". Removing
         // one unmutes that app once on the picked devices, the way an unpick
         // does. The result uses Picked, AlreadyPicked, Unpicked and NotPicked.
-        public static PickResult SetPicked(string name, bool picked)
+        public static PickResult SetPicked(Instance instance, string name, bool picked)
         {
-            Instance instance = Instance.Self;
             string app = (name ?? "").Trim();
             if (app.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) app = app.Substring(0, app.Length - 4).Trim();
             if (app.Length == 0) throw new InvalidOperationException("An app needs a name: its process name, such as Discord.");

@@ -194,7 +194,7 @@ namespace DiscordStreamMute
             {
                 throw new InvalidOperationException("--add-device and --remove-device need a device name or pattern. Use --list to see the names.");
             }
-            PickResult result = DevicePicker.SetPicked(name, picked);
+            PickResult result = DevicePicker.SetPicked(Instance.Self, name, picked);
             string entries = string.Join(" | ", result.Entries.ToArray());
             string covering = string.Join(" | ", result.CoveredBy.ToArray());
 

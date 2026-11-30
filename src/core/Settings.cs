@@ -51,6 +51,9 @@ namespace DiscordStreamMute
     {
         public const string FileName = "settings.txt";
 
+        // Follows the reason a file cannot be used.
+        public const string FixHint = "Fix it, or delete it to start again with nothing picked.";
+
         // Nothing is picked until the user picks it.
         public static Settings Defaults()
         {
@@ -73,7 +76,7 @@ namespace DiscordStreamMute
             string problem;
             if (!TryRead(path, out settings, out problem))
             {
-                throw new InvalidOperationException(path + ": " + problem + ". Fix it, or delete it to start again with nothing picked.");
+                throw new InvalidOperationException(path + ": " + problem + ". " + FixHint);
             }
             return settings;
         }
