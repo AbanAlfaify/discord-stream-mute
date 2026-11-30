@@ -210,8 +210,9 @@ the watcher unmutes it again if it finds it muted, at most twice more. Later
 it tries again only when Windows did not apply the unmute. After that it
 leaves the session alone, so a mute set there later, by hand in the volume
 mixer, by `--once` or by another copy's watcher, stands until that Discord
-session ends. Ticking the device again ends all this, and
-the watcher mutes there again.
+session ends. Ticking the device again ends all this. The watcher then mutes
+there again, or, while it is paused, unmutes Discord there until the pause
+ends.
 
 That does not reach a mute the running watcher never kept: one on a device
 unpicked before the last sign-in, one on a device where Discord had no
