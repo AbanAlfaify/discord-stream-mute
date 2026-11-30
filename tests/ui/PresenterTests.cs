@@ -6,7 +6,7 @@ namespace DiscordStreamMute.Tests
     // The two tables of the design, the fold and the ledger, checked against
     // the copy of the C artboards. Expected strings are written out, never
     // computed by the code under test.
-    internal static class PresenterTests
+    internal static partial class PresenterTests
     {
         private static int failures;
         private static int checks;
@@ -40,6 +40,9 @@ namespace DiscordStreamMute.Tests
             Test("not applied after six seconds", NotApplied);
             Test("app names", AppNames);
             Test("device names", Names);
+            Test("closing runs a command clicked during a Read", PumpCloseRunsQueued);
+            Test("closing waits for a running command and the ones behind it", PumpCloseWaitsForRunningCommand);
+            Test("a double click on a status button runs once", PumpDropsDoubleClick);
 
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "All " + checks + " checks passed." : failures + " of " + checks + " checks failed.");

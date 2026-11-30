@@ -413,8 +413,10 @@ namespace DiscordStreamMute
             if (pump != null) pump.SetVisible(Visible && WindowState != FormWindowState.Minimized);
         }
 
+        // Hidden first: the last commands may take seconds to finish.
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            Hide();
             pump.Dispose();
             base.OnFormClosed(e);
         }
@@ -423,6 +425,7 @@ namespace DiscordStreamMute
         {
             if (disposing)
             {
+                if (pump != null) pump.Dispose();
                 revealAnyway.Dispose();
                 if (boxFont != null) boxFont.Dispose();
                 skin.Ink.Dispose();
