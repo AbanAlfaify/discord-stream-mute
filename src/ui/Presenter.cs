@@ -27,10 +27,10 @@ namespace DiscordStreamMute
         public ActionView Secondary;
         public ActionView Quiet;
 
-        // What a screen reader says for the whole panel.
+        // What a screen reader says for the whole panel. "Paused. Paused." is said once.
         public string Spoken
         {
-            get { return Eyebrow + ". " + Headline + " " + Sub; }
+            get { return (Headline.StartsWith(Eyebrow + ".", StringComparison.Ordinal) ? "" : Eyebrow + ". ") + Headline + " " + Sub; }
         }
     }
 
@@ -57,7 +57,7 @@ namespace DiscordStreamMute
         // "Headphones (Arctis Nova Pro Wireless), Muted"
         public string SpokenName;
 
-        // The accessible description: the warning, or the voice hint.
+        // Null, or the Voice chat warning. The voice hint is in SpokenName.
         public string SpokenHelp;
 
         public bool Same(RowView other)
@@ -121,6 +121,10 @@ namespace DiscordStreamMute
         // longer than this, while the watcher says it is muting, is not applied.
         public static readonly TimeSpan NotAppliedAfter = TimeSpan.FromSeconds(6);
 
+        // Reads further apart than this are a gap (minimized, or a slow
+        // command), and unmuted moments on either side of it do not add up.
+        public static readonly TimeSpan ReadGap = TimeSpan.FromMilliseconds(3 * WorldPump.ReadEveryMs);
+
         private struct Tick
         {
             public bool On;
@@ -131,10 +135,17 @@ namespace DiscordStreamMute
         private readonly HashSet<DeviceKey> top = new HashSet<DeviceKey>();
         private readonly Dictionary<DeviceKey, DeviceSnapshot> last = new Dictionary<DeviceKey, DeviceSnapshot>();
         private readonly HashSet<DeviceKey> present = new HashSet<DeviceKey>();
+
+        // A saved pattern's not-connected row, keyed by the pattern, shown as
+        // the remembered device it matched instead of a row of its own.
+        private readonly Dictionary<DeviceKey, DeviceKey> aliases = new Dictionary<DeviceKey, DeviceKey>();
+        private HashSet<string> saved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<DeviceKey, Tick> pending = new Dictionary<DeviceKey, Tick>();
         private readonly Dictionary<DeviceKey, DateTime> notMutedSince = new Dictionary<DeviceKey, DateTime>();
         private readonly HashSet<DeviceKey> notApplied = new HashSet<DeviceKey>();
+        private DateTime? lastRead;
         private Tick? startup;
+        private bool foldOpen;
 
         // The first snapshot decides each key's place: on top when picked or
         // Discord has audio there, else in the fold. A key seen later is
@@ -142,9 +153,16 @@ namespace DiscordStreamMute
         public void Observe(Snapshot snapshot, DateTime nowUtc)
         {
             present.Clear();
-            foreach (DeviceSnapshot device in snapshot.Devices)
+            saved = new HashSet<string>(snapshot.SavedDevices, StringComparer.OrdinalIgnoreCase);
+            foreach (DeviceSnapshot reported in snapshot.Devices)
             {
-                if (!last.ContainsKey(device.Key))
+                DeviceSnapshot device = reported;
+                DeviceKey remembered;
+                if (!last.ContainsKey(device.Key) && Remembered(device, out remembered))
+                {
+                    device = AsRemembered(device, remembered);
+                }
+                else if (!last.ContainsKey(device.Key))
                 {
                     order.Add(device.Key);
                     if (device.Picked || device.Audio == DiscordAudio.Muted || device.Audio == DiscordAudio.NotMuted) top.Add(device.Key);
@@ -152,6 +170,9 @@ namespace DiscordStreamMute
                 last[device.Key] = device;
                 present.Add(device.Key);
             }
+            // Nothing on top means the fold is all there is: open it, and keep
+            // it open when a row joins the top, so no row vanishes by itself.
+            if (top.Count == 0 && order.Count > 0) foldOpen = true;
 
             List<DeviceKey> done = new List<DeviceKey>();
             foreach (KeyValuePair<DeviceKey, Tick> tick in pending)
@@ -161,24 +182,27 @@ namespace DiscordStreamMute
             foreach (DeviceKey key in done) pending.Remove(key);
             if (startup.HasValue && startup.Value.Command <= snapshot.CommandsDone) startup = null;
 
+            if (lastRead.HasValue && nowUtc - lastRead.Value > ReadGap) notMutedSince.Clear();
+            lastRead = nowUtc;
             notApplied.Clear();
-            foreach (DeviceSnapshot device in snapshot.Devices)
+            foreach (DeviceKey key in present)
             {
+                DeviceSnapshot device = last[key];
                 bool suspect = snapshot.Watcher == WatcherStatus.Muting && device.Picked && device.Connected
-                    && device.Audio == DiscordAudio.NotMuted && !pending.ContainsKey(device.Key);
+                    && device.Audio == DiscordAudio.NotMuted && !pending.ContainsKey(key);
                 if (!suspect)
                 {
-                    notMutedSince.Remove(device.Key);
+                    notMutedSince.Remove(key);
                     continue;
                 }
                 DateTime since;
-                if (!notMutedSince.TryGetValue(device.Key, out since))
+                if (!notMutedSince.TryGetValue(key, out since))
                 {
-                    notMutedSince[device.Key] = nowUtc;
+                    notMutedSince[key] = nowUtc;
                 }
                 else if (nowUtc - since > NotAppliedAfter)
                 {
-                    notApplied.Add(device.Key);
+                    notApplied.Add(key);
                 }
             }
             foreach (DeviceKey key in new List<DeviceKey>(notMutedSince.Keys))
@@ -187,21 +211,66 @@ namespace DiscordStreamMute
             }
         }
 
-        // The window sent command number `command` to tick or untick this row.
-        public void Expect(DeviceKey key, bool picked, int command)
+        // DevicePicker.List gives a saved wildcard that covers no connected
+        // device a not-connected row of its own. When that wildcard matches a
+        // device the window already shows, and that device is gone, it is
+        // that device's row.
+        private bool Remembered(DeviceSnapshot device, out DeviceKey remembered)
         {
-            Tick tick = new Tick();
-            tick.On = picked;
-            tick.Command = command;
-            pending[key] = tick;
+            if (aliases.TryGetValue(device.Key, out remembered)) return !present.Contains(remembered);
+            if (device.Connected) return false;
+            foreach (DeviceKey key in order)
+            {
+                if (present.Contains(key) || !last[key].Connected) continue;
+                if (Audio.Matches(device.PickName ?? "", last[key].PickName ?? ""))
+                {
+                    remembered = key;
+                    aliases[device.Key] = key;
+                    return true;
+                }
+            }
+            return false;
         }
 
-        public void ExpectStartup(bool on, int command)
+        private DeviceSnapshot AsRemembered(DeviceSnapshot entry, DeviceKey key)
+        {
+            DeviceSnapshot known = last[key];
+            DeviceSnapshot device = new DeviceSnapshot();
+            device.Key = key;
+            device.Name = known.Name;
+            device.Adapter = known.Adapter;
+            device.PickName = known.PickName;
+            device.VoiceOutput = known.VoiceOutput;
+            device.Picked = entry.Picked;
+            device.Connected = entry.Connected;
+            device.Audio = entry.Audio;
+            device.CoveredBy = entry.CoveredBy;
+            return device;
+        }
+
+        // The window sent command number `number`. A tick or untick is
+        // expected on every row with that pick name, shown or folded away.
+        public void Sent(Command command, int number)
         {
             Tick tick = new Tick();
-            tick.On = on;
-            tick.Command = command;
-            startup = tick;
+            tick.On = command.Kind == CommandKind.Pick || (command.Kind == CommandKind.StartWithWindows && command.On);
+            tick.Command = number;
+            if (command.Kind == CommandKind.StartWithWindows) startup = tick;
+            if (command.Kind != CommandKind.Pick && command.Kind != CommandKind.Unpick) return;
+            foreach (KeyValuePair<DeviceKey, DeviceSnapshot> row in last)
+            {
+                if (row.Value.PickName == command.Text) pending[row.Key] = tick;
+            }
+        }
+
+        public bool FoldOpen
+        {
+            get { return foldOpen; }
+        }
+
+        public void SetFold(bool open)
+        {
+            foldOpen = open;
         }
 
         public IList<DeviceKey> Order
@@ -225,6 +294,18 @@ namespace DiscordStreamMute
         public bool IsPresent(DeviceKey key)
         {
             return present.Contains(key);
+        }
+
+        // A device that is gone stays picked while a saved entry that covered it is still saved.
+        public bool IsPicked(DeviceKey key)
+        {
+            DeviceSnapshot device = Last(key);
+            if (present.Contains(key)) return device.Picked;
+            foreach (string entry in device.CoveredBy)
+            {
+                if (saved.Contains(entry)) return true;
+            }
+            return false;
         }
 
         public bool? Wanted(DeviceKey key)
@@ -265,17 +346,16 @@ namespace DiscordStreamMute
             }
         }
 
-        public static WindowView Present(Snapshot snapshot, RowLedger ledger, bool expanded)
+        public static WindowView Present(Snapshot snapshot, RowLedger ledger)
         {
             List<Row> rows = new List<Row>();
             foreach (DeviceKey key in ledger.Order)
             {
                 Row row = new Row();
                 row.Device = ledger.Last(key);
-                bool here = ledger.IsPresent(key);
                 bool? wanted = ledger.Wanted(key);
-                row.Checked = wanted.HasValue ? wanted.Value : here && row.Device.Picked;
-                row.Connected = here && row.Device.Connected;
+                row.Checked = wanted.HasValue ? wanted.Value : ledger.IsPicked(key);
+                row.Connected = ledger.IsPresent(key) && row.Device.Connected;
                 rows.Add(row);
             }
 
@@ -299,7 +379,7 @@ namespace DiscordStreamMute
             }
 
             view.Rest = Groups(rest, adapters);
-            view.Expanded = expanded || (view.Top.Count == 0 && rest.Count > 0);
+            view.Expanded = ledger.FoldOpen;
             if (view.Top.Count > 0 && rest.Count > 0)
             {
                 view.FoldLabel = view.Expanded ? "Show fewer" : "Show all playback devices";
@@ -355,6 +435,9 @@ namespace DiscordStreamMute
             if (s.Watcher == WatcherStatus.NotResponding)
                 return View(StatusKind.NotWorking, "Not working", "Discord Stream Mute is not responding.", "Discord may not be muted right now. Try again restarts it.",
                     new ActionView("Try again", Command.Of(CommandKind.RestartWatcher)), null, openLog);
+            if (paused && s.AudioProblem != null)
+                return View(StatusKind.NotWorking, "Not working", "The Windows audio service is not responding.",
+                    "Muting is paused. When you resume, it starts again as soon as the service is back.", resume, null, openLog);
             if (s.Watcher == WatcherStatus.Failing || s.AudioProblem != null)
                 return View(StatusKind.NotWorking, "Not working", "The Windows audio service is not responding.",
                     "Discord may not be muted right now. Muting starts again as soon as the service is back.", scan, null, openLog);
@@ -363,7 +446,7 @@ namespace DiscordStreamMute
             if (s.SettingsProblem != null)
                 return View(StatusKind.NotWorking, "Not working", "The settings file cannot be used.", s.SettingsProblem, null, null, openLog);
             if (s.CommandProblem != null)
-                return CommandProblemView(s.CommandProblem, paused ? resume : null, paused ? null : pause, openLog);
+                return CommandProblemView(s.CommandProblem, rows, paused ? resume : null, paused ? null : pause, openLog);
             if (paused)
                 return View(StatusKind.Paused, "Paused", "Paused. Discord is not muted anywhere.",
                     n == 0 ? "Pick playback devices below, then resume."
@@ -392,18 +475,20 @@ namespace DiscordStreamMute
                 null, pause, null);
         }
 
-        private static StatusView CommandProblemView(CommandProblem problem, ActionView primary, ActionView secondary, ActionView openLog)
+        private static StatusView CommandProblemView(CommandProblem problem, List<Row> rows, ActionView primary, ActionView secondary, ActionView openLog)
         {
-            string device = problem.Device ?? "";
-            string name, adapter;
-            DeviceSnapshot.SplitName(device, out name, out adapter);
+            string name = DeviceLabel(problem.Device, rows);
             if (problem.Kind == CommandProblemKind.StillCovered)
             {
-                string patterns = problem.Patterns.Count == 1 ? "the pattern " + problem.Patterns[0]
-                    : "the patterns " + string.Join(" and ", problem.Patterns.ToArray());
+                int count = problem.Patterns.Count;
+                string patterns = count == 0 ? "a pattern" : count == 1 ? "the pattern " + problem.Patterns[0] : "the patterns " + List(problem.Patterns);
                 return View(StatusKind.CheckThis, "Check this", name + " is still picked.",
-                    "It is covered by " + patterns + " in settings.txt. Remove that line to unpick it.", primary, secondary, null);
+                    "It is covered by " + patterns + " in settings.txt. Remove " + (count > 1 ? "those lines" : "that line") + " to unpick it.", primary, secondary, null);
             }
+            if (problem.Kind == CommandProblemKind.WatcherBusy && problem.App != null)
+                return View(StatusKind.CheckThis, "Check this", problem.App + " is removed.",
+                    "Discord Stream Mute was busy and may have muted " + problem.App + " once more. If you cannot hear it, unmute it in the volume mixer.",
+                    primary, secondary, null);
             if (problem.Kind == CommandProblemKind.WatcherBusy)
                 return View(StatusKind.CheckThis, "Check this", name + " is unpicked.",
                     "Discord Stream Mute was busy and may have muted Discord there once more. If you cannot hear it, unmute Discord in the volume mixer.",
@@ -422,6 +507,22 @@ namespace DiscordStreamMute
             view.Secondary = secondary;
             view.Quiet = quiet;
             return view;
+        }
+
+        // "Headphones", or "Headphones (Arctis Nova Pro Wireless)" when another row is also called Headphones.
+        private static string DeviceLabel(string fullName, List<Row> rows)
+        {
+            string name, adapter;
+            DeviceSnapshot.SplitName(fullName, out name, out adapter);
+            int same = rows.FindAll(delegate(Row r) { return string.Equals(r.Device.Name, name, StringComparison.OrdinalIgnoreCase); }).Count;
+            return same > 1 && adapter.Length > 0 ? name + " (" + adapter + ")" : name;
+        }
+
+        // "A", "A and B", "A, B and C".
+        private static string List(List<string> items)
+        {
+            if (items.Count < 2) return string.Join("", items.ToArray());
+            return string.Join(", ", items.GetRange(0, items.Count - 1).ToArray()) + " and " + items[items.Count - 1];
         }
 
         private static string Devices(int count)
@@ -451,8 +552,8 @@ namespace DiscordStreamMute
             view.CaptionWarns = d.VoiceOutput && !row.Checked;
             view.Caption = view.CaptionWarns ? VoiceHint : d.Adapter ?? "";
             view.Warning = d.VoiceOutput && row.Checked ? VoiceWarning : null;
-            view.SpokenName = row.Label + (view.StateText.Length > 0 ? ", " + view.StateText : "");
-            view.SpokenHelp = view.Warning ?? (view.CaptionWarns ? VoiceHint : null);
+            view.SpokenName = row.Label + (view.CaptionWarns ? ", " + VoiceHint : "") + (view.StateText.Length > 0 ? ", " + view.StateText : "");
+            view.SpokenHelp = view.Warning;
             return view;
         }
 

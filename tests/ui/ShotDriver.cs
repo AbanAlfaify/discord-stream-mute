@@ -32,6 +32,11 @@ namespace DiscordStreamMute.Tests
                         using (Child child = Child.Start(fixture, theme, scale))
                         {
                             string name = fixture + "-" + theme + "-" + scale;
+                            if (fixture == "audio-failing")
+                            {
+                                child.WaitApplied();
+                                Thread.Sleep(300);
+                            }
                             child.Save(Path.Combine(folder, name + ".png"));
                             CheckCorners(child, theme, name);
                             if (fixture == "on")
@@ -40,6 +45,7 @@ namespace DiscordStreamMute.Tests
                                 fold.DoDefault();
                                 child.WaitApplied();
                                 child.Save(Path.Combine(folder, "fold-open-" + theme + "-" + scale + ".png"));
+                                CheckScrollColumn(child, scale, name);
                                 Acc add = child.Find(AccRole.PushButton, "Add app");
                                 add.DoDefault();
                                 Thread.Sleep(300);
@@ -75,9 +81,37 @@ namespace DiscordStreamMute.Tests
                     if (c.R != ground.R || c.G != ground.G || c.B != ground.B)
                         Fail(name + ": client pixel " + p + " is " + Hex(c) + ", not the Ground token " + Hex(ground));
                 }
+                // No dark token is white: a white pixel there is a child window that never painted.
+                if (theme == "dark")
+                {
+                    for (int y = 0; y < client.Height; y += 8)
+                    {
+                        for (int x = 0; x < client.Width; x += 8)
+                        {
+                            Color c = shot.GetPixel(origin.X + x, origin.Y + y);
+                            if (c.R == 255 && c.G == 255 && c.B == 255)
+                            {
+                                Fail(name + ": client pixel (" + x + ", " + y + ") is white, an unpainted child window");
+                                y = client.Height;
+                                break;
+                            }
+                        }
+                    }
+                }
                 Color caption = shot.GetPixel(shot.Width / 2, child.CaptionProbeY());
                 if (caption.R != ground.R || caption.G != ground.G || caption.B != ground.B)
                     Fail(name + ": the caption is " + Hex(caption) + ", not tinted to Ground " + Hex(ground));
+            }
+        }
+
+        // With the fold open the list overflows: the thumb has a column of its own, beside every row.
+        private static void CheckScrollColumn(Child child, string scale, string name)
+        {
+            Rectangle list = child.Find(AccRole.Grouping, "Where should Discord stay muted?").Location;
+            int column = (DeviceList.ScrollColumn * int.Parse(scale) + 50) / 100;
+            foreach (Acc row in child.Rows())
+            {
+                if (row.Location.Right > list.Right - column) Fail(name + ": row \"" + row.Name + "\" reaches into the scroll column");
             }
         }
 
@@ -188,6 +222,38 @@ namespace DiscordStreamMute.Tests
                     Console.WriteLine("  after:  " + ticked.Describe());
                     if (ticked.Checked) Fail("the default action did not untick the row");
                 }
+
+                Console.WriteLine();
+                Console.WriteLine("What a screen reader is told:");
+                foreach (Acc a in child.All())
+                {
+                    bool control = a.Role == AccRole.PushButton || a.Role == AccRole.CheckButton || a.Role == AccRole.Text;
+                    if (!control && (a.State & 0x100000) != 0 && Win.IsWindowVisible(a.Hwnd)) Fail("a part that only reads reports focusable: " + a.Describe());
+                }
+                Acc open2 = child.Find(AccRole.PushButton, "Show fewer");
+                Console.WriteLine("  fold: " + open2.Name);
+                if (!open2.Name.EndsWith(", expanded", StringComparison.Ordinal)) Fail("the open fold's name does not say expanded");
+                Acc apps = child.Find(AccRole.Grouping, "Apps to mute");
+                Console.WriteLine("  apps: " + apps.Name);
+                if (apps.Name != "Apps to mute, Discord") Fail("the apps group does not name the apps");
+
+                Acc voice = child.Rows().Find(delegate(Acc r) { return r.Name.StartsWith("Voice chat", StringComparison.Ordinal); });
+                Console.WriteLine("  before picking: " + voice.Describe());
+                if (!voice.Name.Contains("Discord voice chat plays here")) Fail("the unpicked Voice chat row's name does not carry its hint");
+                voice.DoDefault();
+                child.WaitApplied();
+                Thread.Sleep(200);
+                Console.WriteLine("  after picking:  " + voice.Describe() + " help \"" + voice.Help + "\"");
+                if (!voice.Help.StartsWith("Voice chat plays here.", StringComparison.Ordinal)) Fail("the picked Voice chat row's help is not the warning");
+                List<string> statusOrder = Win.ChildNames(status.Hwnd);
+                Console.WriteLine("  status buttons in reading order: " + string.Join(", ", statusOrder.ToArray()));
+                if (statusOrder.Count < 2 || statusOrder[0] != "Unpick Voice chat" || statusOrder[1] != "Pause muting")
+                    Fail("the status buttons are not read in screen order");
+                List<string> listOrder = Win.ChildNames(Win.GetParent(voice.Hwnd));
+                int at = listOrder.FindIndex(delegate(string n) { return n.StartsWith("Voice chat", StringComparison.Ordinal); });
+                Console.WriteLine("  read after the Voice chat row: " + (at >= 0 && at + 1 < listOrder.Count ? listOrder[at + 1] : "(nothing)"));
+                if (at < 0 || at + 1 >= listOrder.Count || !listOrder[at + 1].StartsWith("Voice chat plays here.", StringComparison.Ordinal))
+                    Fail("the Voice chat warning is not read right after its row");
             }
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "MSAA: every check held." : "MSAA: " + failures + " check(s) failed.");
@@ -197,7 +263,7 @@ namespace DiscordStreamMute.Tests
 
     internal static class AccRole
     {
-        public const int StaticText = 41, PushButton = 43, CheckButton = 44, Alert = 8, Grouping = 20;
+        public const int StaticText = 41, Text = 42, PushButton = 43, CheckButton = 44, Alert = 8, Grouping = 20;
     }
 
     // One MSAA object: a control's OBJID_CLIENT.
@@ -230,6 +296,22 @@ namespace DiscordStreamMute.Tests
         public bool Checked
         {
             get { return (State & 0x10) != 0; }
+        }
+
+        public string Help
+        {
+            get
+            {
+                try { return acc.get_accHelp(0) ?? ""; }
+                catch (COMException) { return ""; }
+            }
+        }
+
+        // Moves keyboard focus here through the control's own MSAA object. Only
+        // on the focus driver's private desktop: on a real one it activates the window.
+        public void TakeFocus()
+        {
+            acc.accSelect(1, 0);
         }
 
         public Rectangle Location
@@ -322,8 +404,9 @@ namespace DiscordStreamMute.Tests
                     hwnd = Win.TopWindowOf(process.Id);
                 }
                 if (hwnd == IntPtr.Zero) throw new TimeoutException("The " + fixture + " window never showed.");
-                Thread.Sleep(500);
-                return new Child(process, applied, hwnd);
+                Child child = new Child(process, applied, hwnd);
+                child.WaitStable();
+                return child;
             }
             catch
             {
@@ -365,8 +448,44 @@ namespace DiscordStreamMute.Tests
             return new Rectangle(frame.Left - window.Left, frame.Top - window.Top, frame.Right - frame.Left, frame.Bottom - frame.Top);
         }
 
+        // A window just shown can be captured before its children's first
+        // paint reaches the screen. Two equal captures 100 ms apart are settled.
+        public void WaitStable()
+        {
+            byte[] before = Pixels();
+            for (int i = 0; i < 30; i++)
+            {
+                Thread.Sleep(100);
+                byte[] now = Pixels();
+                if (now.Length == before.Length && Same(now, before)) return;
+                before = now;
+            }
+        }
+
+        private byte[] Pixels()
+        {
+            using (Bitmap shot = Capture())
+            {
+                BitmapData data = shot.LockBits(new Rectangle(Point.Empty, shot.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                byte[] bytes = new byte[data.Stride * data.Height];
+                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                shot.UnlockBits(data);
+                return bytes;
+            }
+        }
+
+        private static bool Same(byte[] a, byte[] b)
+        {
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i]) return false;
+            }
+            return true;
+        }
+
         public void Save(string path)
         {
+            WaitStable();
             using (Bitmap shot = Capture()) shot.Save(path, ImageFormat.Png);
             Console.WriteLine("Saved " + path);
         }
@@ -465,6 +584,21 @@ namespace DiscordStreamMute.Tests
         [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object acc);
 
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+
+        // The visible child windows' MSAA names, in the order screen readers walk them.
+        public static List<string> ChildNames(IntPtr parent)
+        {
+            List<string> names = new List<string>();
+            EnumChildWindows(parent, delegate(IntPtr child, IntPtr unused)
+            {
+                if (GetParent(child) != parent || !IsWindowVisible(child)) return true;
+                Acc acc = AccFromWindow(child);
+                if (acc != null) names.Add(acc.Name);
+                return true;
+            }, IntPtr.Zero);
+            return names;
+        }
 
         // The visible top-level window of a process. Process.MainWindowHandle
         // skips it: without a taskbar button the form is an owned window.

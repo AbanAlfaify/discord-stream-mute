@@ -28,7 +28,7 @@ namespace DiscordStreamMute.Tests
         public static readonly string[] Fixtures =
         {
             "first-run", "on", "not-connected", "none-connected", "voice-chat", "paused",
-            "not-running", "not-responding", "audio-failing", "settings-unreadable", "still-covered", "several-apps"
+            "not-running", "not-responding", "audio-failing", "audio-failing-at-open", "settings-unreadable", "still-covered", "several-apps"
         };
 
         public readonly Snapshot Model = new Snapshot();
@@ -38,9 +38,26 @@ namespace DiscordStreamMute.Tests
         public string CoveringPattern;
         public readonly List<string> Covered = new List<string>();
 
+        public const string AudioFailure = "Scan failed: the audio service did not answer (0x8889000A).";
+
+        // The read from which the audio service stops answering, or 0 for never.
+        public int AudioFailsAtRead;
+        private int reads;
+
         public Snapshot Read()
         {
-            lock (Model) return Copy(Model);
+            lock (Model)
+            {
+                if (++reads == AudioFailsAtRead)
+                {
+                    Model.AudioProblem = AudioFailure;
+                    foreach (DeviceSnapshot d in Model.Devices)
+                    {
+                        if (d.Connected) d.Audio = DiscordAudio.Unknown;
+                    }
+                }
+                return Copy(Model);
+            }
         }
 
         public void Do(Command command)
@@ -77,6 +94,13 @@ namespace DiscordStreamMute.Tests
                 return;
             }
             device.Picked = picked;
+            device.CoveredBy.Remove(pickName);
+            Model.SavedDevices.Remove(pickName);
+            if (picked)
+            {
+                device.CoveredBy.Add(pickName);
+                Model.SavedDevices.Add(pickName);
+            }
             Remute(device);
         }
 
@@ -121,7 +145,9 @@ namespace DiscordStreamMute.Tests
                 case "paused": s.Watcher = WatcherStatus.Paused; break;
                 case "not-running": s.Watcher = WatcherStatus.NotRunning; break;
                 case "not-responding": s.Watcher = WatcherStatus.NotResponding; break;
-                case "audio-failing": s.AudioProblem = "Scan failed: the audio service did not answer (0x8889000A)."; break;
+                // C-States' Not working: the window was already open when the service stopped.
+                case "audio-failing": world.AudioFailsAtRead = 2; break;
+                case "audio-failing-at-open": s.AudioProblem = AudioFailure; break;
                 case "settings-unreadable": s.SettingsProblem = "Line 3 of settings.txt is not a setting: \"devcie = Headphones (Arctis Nova Pro Wireless)\"."; break;
                 case "still-covered":
                     world.CoveringPattern = "Headphones (*)";
@@ -140,10 +166,16 @@ namespace DiscordStreamMute.Tests
                 default: throw new ArgumentException("No fixture named " + fixture + ". Fixtures: " + string.Join(", ", Fixtures));
             }
 
+            s.SavedDevices.AddRange(picked);
+            if (world.CoveringPattern != null) s.SavedDevices.Add(world.CoveringPattern);
             foreach (string name in Names)
             {
                 if (gone.Contains(name) || away.Contains(name)) continue;
                 s.Devices.Add(Device(name, picked.Contains(name), true, s));
+            }
+            foreach (DeviceSnapshot d in s.Devices)
+            {
+                if (world.Covered.Contains(d.PickName)) d.CoveredBy.Add(world.CoveringPattern);
             }
             // DevicePicker.List puts saved devices that are not connected after the connected ones.
             foreach (string name in away)
@@ -160,6 +192,7 @@ namespace DiscordStreamMute.Tests
             d.PickName = fullName;
             DeviceSnapshot.SplitName(fullName, out d.Name, out d.Adapter);
             d.Picked = picked;
+            if (picked) d.CoveredBy.Add(fullName);
             d.Connected = connected;
             d.VoiceOutput = fullName == VoiceChat;
             bool plays = Array.IndexOf(DiscordPlays, fullName) >= 0;
@@ -187,6 +220,7 @@ namespace DiscordStreamMute.Tests
                 c.CommandProblem.Device = s.CommandProblem.Device;
                 c.CommandProblem.Patterns = new List<string>(s.CommandProblem.Patterns);
                 c.CommandProblem.Message = s.CommandProblem.Message;
+                c.CommandProblem.App = s.CommandProblem.App;
             }
             foreach (DeviceSnapshot d in s.Devices)
             {
@@ -199,8 +233,10 @@ namespace DiscordStreamMute.Tests
                 e.Connected = d.Connected;
                 e.Audio = d.Audio;
                 e.VoiceOutput = d.VoiceOutput;
+                e.CoveredBy = new List<string>(d.CoveredBy);
                 c.Devices.Add(e);
             }
+            c.SavedDevices = new List<string>(s.SavedDevices);
             c.Apps = new List<string>(s.Apps);
             c.StartsWithWindows = s.StartsWithWindows;
             c.Version = s.Version;

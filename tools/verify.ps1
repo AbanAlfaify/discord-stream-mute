@@ -10,7 +10,14 @@
 #   .\tools\verify.ps1 -Shots             Open the real window over every fixture, dark and light, at 100% and 150%,
 #                                         capture each with PrintWindow into -ShotsDir, check that the client corners
 #                                         and caption are the Ground token and that no row moves when one is clicked,
-#                                         then drive one window through MSAA (tab order, Space, the fold, names).
+#                                         then drive one window through MSAA (tab order, Space, the fold, names),
+#                                         then the keyboard checks (focus after each action, arrows, the field) on a
+#                                         private desktop that is never switched to, so nothing shows or takes focus.
+#   .\tools\verify.ps1 -Soak              One window in the test exe's own process through thousands of snapshots,
+#                                         theme and DPI changes, Add app after a theme change, and 40 open/close
+#                                         cycles. Fails when GDI or USER objects, private bytes or threads keep
+#                                         growing, when a close leaves the window or its pump thread behind, or when
+#                                         anything throws on the UI thread.
 #   .\tools\verify.ps1 -Live              Run the built exe end to end from a scratch copy: its real watcher and its
 #                                         real window, with a silent probe in Discord's place. The window is driven
 #                                         through MSAA and posted messages (tests\live\LiveDriver.cs): tick and untick,
@@ -24,6 +31,7 @@
 param(
     [switch]$Unit,
     [switch]$Shots,
+    [switch]$Soak,
     [switch]$Live,
     [switch]$Memory,
     [switch]$Record,
@@ -213,7 +221,16 @@ function Test-Unit([string]$testsExe) {
 }
 
 # The test windows open off every screen, never activated and without a taskbar button, so a run
-# never gets in the way of whoever is using the PC. None may outlive the run.
+# never gets in the way of whoever is using the PC. None may outlive the run. Only this run's exe
+# is looked at: another copy's run, in another worktree, may be going at the same time.
+function Stop-Leftovers([string]$testsExe) {
+    $left = @(Get-Process -Name 'DiscordStreamMute.Tests' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $testsExe })
+    if ($left.Count -gt 0) {
+        $left | Stop-Process -Force
+        Fail "$($left.Count) test window process(es) outlived the run (pid $($left.Id -join ', ')); stopped them"
+    }
+}
+
 function Test-Shots([string]$testsExe) {
     if (Test-Path -LiteralPath $ShotsDir) { Remove-Item -LiteralPath $ShotsDir -Recurse -Force }
     New-Item -ItemType Directory -Path $ShotsDir | Out-Null
@@ -222,12 +239,16 @@ function Test-Shots([string]$testsExe) {
     $transcript = Join-Path $ShotsDir 'msaa.txt'
     & $testsExe msaa on | Tee-Object -FilePath $transcript | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "the MSAA drive failed (exit code $LASTEXITCODE)" }
-    Write-Host "PNGs and the MSAA transcript are in $ShotsDir. Look at each PNG beside its C artboard."
-    $left = @(Get-Process -Name 'DiscordStreamMute.Tests' -ErrorAction SilentlyContinue)
-    if ($left.Count -gt 0) {
-        $left | Stop-Process -Force
-        Fail "$($left.Count) test window process(es) outlived the run (pid $($left.Id -join ', ')); stopped them"
-    }
+    & $testsExe focus | Tee-Object -FilePath (Join-Path $ShotsDir 'focus.txt') | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "the keyboard checks failed (exit code $LASTEXITCODE)" }
+    Write-Host "PNGs and the MSAA and focus transcripts are in $ShotsDir. Look at each PNG beside its C artboard."
+    Stop-Leftovers $testsExe
+}
+
+function Test-Soak([string]$testsExe) {
+    & $testsExe soak | Out-Host
+    if ($LASTEXITCODE -ne 0) { Fail "the soak failed (exit code $LASTEXITCODE)" }
+    Stop-Leftovers $testsExe
 }
 
 # The scratch copy gets the test build of the core beside it, DsmCoreTests.exe, built as tests\core\prove.ps1
@@ -262,13 +283,14 @@ function Test-Live {
     }
 }
 
-if (-not ($Unit -or $Shots -or $Live -or $Memory)) {
-    Write-Host 'Pick a check: -Unit, -Shots, -Live or -Memory.'
+if (-not ($Unit -or $Shots -or $Soak -or $Live -or $Memory)) {
+    Write-Host 'Pick a check: -Unit, -Shots, -Soak, -Live or -Memory.'
     exit 2
 }
-if ($Unit -or $Shots -or $Live) { $testsExe = Build-Tests }
+if ($Unit -or $Shots -or $Soak -or $Live) { $testsExe = Build-Tests }
 if ($Unit) { Test-Unit $testsExe }
 if ($Shots) { Test-Shots $testsExe }
+if ($Soak) { Test-Soak $testsExe }
 if ($Live) { Test-Live }
 if ($Memory) { Test-Memory }
 

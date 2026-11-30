@@ -1,7 +1,3 @@
-// LiveWorld is the shipped exe's only writer of these fields and does not exist
-// yet. Remove this when it does.
-#pragma warning disable 649
-
 using System;
 using System.Collections.Generic;
 
@@ -73,6 +69,10 @@ namespace DiscordStreamMute
         // From DeviceInfo.VoiceChat.
         public bool VoiceOutput;
 
+        // The saved entries that cover it, from DeviceInfo.CoveredBy. A device
+        // that disappears stays picked while one of these is still saved.
+        public List<string> CoveredBy = new List<string>();
+
         // Splits a clean friendly name at its last " (": "Headphones (Arctis
         // Nova Pro Wireless)" gives "Headphones" and "Arctis Nova Pro Wireless".
         // A saved pattern drops its wildcards first.
@@ -99,7 +99,7 @@ namespace DiscordStreamMute
         // An unpick left the device picked: Patterns in settings.txt still cover it.
         StillCovered,
 
-        // An unpick met a busy watcher, which may mute the device once more.
+        // An unpick, or an app's removal, met a busy watcher, which may mute once more.
         WatcherBusy
     }
 
@@ -111,6 +111,9 @@ namespace DiscordStreamMute
 
         // The device the command was about, as its full clean name. Null for an app or setting.
         public string Device;
+
+        // The app the command was about. Null for a device or setting.
+        public string App;
         public List<string> Patterns = new List<string>();
         public string Message;
     }
@@ -131,6 +134,9 @@ namespace DiscordStreamMute
 
         // Windows' order, then saved patterns that match nothing.
         public List<DeviceSnapshot> Devices = new List<DeviceSnapshot>();
+
+        // Every device entry in settings.txt as written, names and patterns.
+        public List<string> SavedDevices = new List<string>();
         public List<string> Apps = new List<string>();
         public bool StartsWithWindows;
 

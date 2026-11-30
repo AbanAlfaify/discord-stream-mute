@@ -42,7 +42,18 @@ namespace DiscordStreamMute
         // field, which is the text color at 60 percent; light uses the same mix.
         public Color Placeholder
         {
-            get { return IsDark && !HighContrast ? Hex(0x9C9891) : Blend(Text, Field, 0.6); }
+            get
+            {
+                if (HighContrast) return SystemColors.GrayText;
+                return IsDark ? Hex(0x9C9891) : Blend(Text, Field, 0.6);
+            }
+        }
+
+        // The accent as text on the ground: quiet buttons, Muted, the On
+        // eyebrow. High contrast pairs link-like text with HotTrack, not Highlight.
+        public Color Link
+        {
+            get { return HighContrast ? SystemColors.HotTrack : Accent; }
         }
 
         // AppsUseLightTheme from the registry, or a set built from SystemColors
@@ -136,7 +147,6 @@ namespace DiscordStreamMute
             // font's ascent plus descent in the line box.
             public int Baseline;
             public int Ascent;
-            public string Name;
         }
 
         private static readonly string[] Wanted =
@@ -185,18 +195,12 @@ namespace DiscordStreamMute
             }
             Face face = new Face();
             face.Font = font;
-            face.Name = actual.ToString();
             return face;
         }
 
         private static string First31(string s)
         {
             return s.Length > 31 ? s.Substring(0, 31) : s;
-        }
-
-        public string FaceName(TextRole role)
-        {
-            return faces[(int)role].Name;
         }
 
         public IntPtr Handle(TextRole role)
@@ -304,7 +308,7 @@ namespace DiscordStreamMute
         public Metrics M;
     }
 
-    internal enum Glyph { On, Warning, Paused, NotSetUp, Check, Dot, Bars, NotConnected, ChevronDown, ChevronUp, Remove }
+    internal enum Glyph { On, Warning, Paused, NotSetUp, Check, Dot, Bars, NotConnected, ChevronDown, ChevronUp, Remove, App }
 
     // The C artboards' SVG glyphs as GDI+ paths, in each glyph's own viewBox units.
     internal static class Glyphs
@@ -384,6 +388,15 @@ namespace DiscordStreamMute
                 case Glyph.Remove:
                     Stroke(g, ink, 1.4f, Lines(2, 2, 8, 8));
                     Stroke(g, ink, 1.4f, Lines(8, 2, 2, 8));
+                    break;
+                case Glyph.App:
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddPolygon(new[] { new PointF(2.5f, 6), new PointF(5, 6), new PointF(8.5f, 3), new PointF(8.5f, 13), new PointF(5, 10), new PointF(2.5f, 10) });
+                        Stroke(g, ink, 1.3f, p);
+                    }
+                    Stroke(g, on, 1.3f, Lines(10.8f, 6.2f, 14.4f, 9.8f));
+                    Stroke(g, on, 1.3f, Lines(14.4f, 6.2f, 10.8f, 9.8f));
                     break;
             }
             g.Restore(state);
@@ -531,6 +544,15 @@ namespace DiscordStreamMute
 
         [DllImport("user32.dll")]
         public static extern int GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetricsForDpi(int index, int dpi);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool DestroyIcon(IntPtr icon);
 
         [DllImport("user32.dll")]
         public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);

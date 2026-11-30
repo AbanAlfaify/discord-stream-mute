@@ -41,6 +41,7 @@ namespace DiscordStreamMute
             if (StillCoveredIsOver()) problem = null;
             s.CommandProblem = problem;
             s.Apps = new List<string>(settings.Apps);
+            s.SavedDevices = new List<string>(settings.Devices);
             try
             {
                 // Rows are what Windows says, not what the watcher believes:
@@ -93,6 +94,7 @@ namespace DiscordStreamMute
             {
                 DeviceSnapshot row = Row(info.Name);
                 row.Picked = info.Picked;
+                row.CoveredBy = new List<string>(info.CoveredBy);
                 row.Connected = info.Connected;
                 row.VoiceOutput = info.VoiceChat;
                 row.Audio = AudioOn(info.Id, sessions);
@@ -155,7 +157,8 @@ namespace DiscordStreamMute
             DeviceSnapshot row = Row(pickName);
             row.Connected = connected;
             row.VoiceOutput = voiceOutput;
-            row.Picked = Audio.MatchesAny(settings.Devices, pickName);
+            row.CoveredBy = settings.Devices.FindAll(delegate(string saved) { return Audio.Matches(saved, pickName); });
+            row.Picked = row.CoveredBy.Count > 0;
             row.Audio = DiscordAudio.Unknown;
             return row;
         }
@@ -171,6 +174,7 @@ namespace DiscordStreamMute
             }
             if (problem == null) return;
             if (command.Kind == CommandKind.Pick || command.Kind == CommandKind.Unpick) problem.Device = command.Text;
+            if (command.Kind == CommandKind.AddApp || command.Kind == CommandKind.RemoveApp) problem.App = command.Text;
         }
 
         // A watcher that is not there to pause, resume or scan is not a
@@ -181,8 +185,8 @@ namespace DiscordStreamMute
             {
                 case CommandKind.Pick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, true));
                 case CommandKind.Unpick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, false));
-                case CommandKind.AddApp: AppPicker.SetPicked(instance, command.Text, true); break;
-                case CommandKind.RemoveApp: AppPicker.SetPicked(instance, command.Text, false); break;
+                case CommandKind.AddApp: return ProblemOf(AppPicker.SetPicked(instance, command.Text, true));
+                case CommandKind.RemoveApp: return ProblemOf(AppPicker.SetPicked(instance, command.Text, false));
                 case CommandKind.Pause:
                     WatcherStatus after = WatcherLink.Send(instance, WatcherRequest.Pause);
                     if (after == WatcherStatus.Muting || after == WatcherStatus.Failing)
