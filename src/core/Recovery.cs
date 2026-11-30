@@ -19,11 +19,6 @@ namespace DiscordStreamMute
     // "Try again" has one meaning per problem.
     internal static class Recovery
     {
-        public static WatcherStatus TryAgain(RecoveryProblem problem)
-        {
-            return TryAgain(Instance.Self, problem);
-        }
-
         // Returns the watcher's status after the attempt.
         public static WatcherStatus TryAgain(Instance instance, RecoveryProblem problem)
         {
@@ -32,7 +27,10 @@ namespace DiscordStreamMute
                 case RecoveryProblem.WatcherHung:
                     // Starting a second watcher beside a hung one does
                     // nothing: the hung one still holds the mutex.
-                    Setup.StopWatcher(instance);
+                    if (Setup.StopWatcher(instance) == StopResult.StillRunning)
+                    {
+                        Log.Write("Could not end the watcher that does not answer. It may have been started as administrator: run --stop from an administrator terminal, or sign out and in again.");
+                    }
                     Setup.StartWatcher(instance);
                     break;
                 case RecoveryProblem.WatcherStopped:

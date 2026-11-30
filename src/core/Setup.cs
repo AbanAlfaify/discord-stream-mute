@@ -20,6 +20,16 @@ namespace DiscordStreamMute
         public bool WatcherStarted;
     }
 
+    internal enum StopResult
+    {
+        NotRunning,
+        Stopped,
+
+        // It could not be ended, which is the case for a watcher that was
+        // started as administrator when the caller was not.
+        StillRunning
+    }
+
     // Install, upgrade, uninstall, and starting and stopping a copy's
     // watcher. Every step looks at what is there and changes only the
     // difference, so a run that stopped halfway is finished by running it again.
@@ -42,7 +52,12 @@ namespace DiscordStreamMute
         {
             InstallResult result = new InstallResult();
             result.Target = target;
-            result.Upgrade = File.Exists(target.ExePath);
+            // An exe alone is not an install: an uninstall run from the
+            // installed copy cannot delete its own exe. What an uninstall
+            // does remove decides, and a version 1.1 install has its
+            // Startup shortcut.
+            result.Upgrade = File.Exists(target.ExePath)
+                && (File.Exists(target.SettingsPath) || File.Exists(target.StartMenuLink) || File.Exists(target.StartupLink));
             Directory.CreateDirectory(target.Dir);
 
             // Settled before anything is stopped or replaced, so a settings.txt
@@ -71,17 +86,33 @@ namespace DiscordStreamMute
                 throw new InvalidOperationException(ex.Message + " Nothing was installed or stopped.");
             }
 
-            StopAll(target);
-            if (!SamePath(sourceExe, target.ExePath)) CopyExe(sourceExe, target.ExePath);
-            // 1.1 kept its one source file beside the exe.
-            TryDelete(Path.Combine(target.Dir, App.Name + ".cs"));
+            if (StopAll(target) == StopResult.StillRunning)
+            {
+                throw new InvalidOperationException("The watcher that is running could not be stopped, so the exe was not replaced. It may have been started as administrator: run --stop from an administrator terminal, then install again.");
+            }
+            try
+            {
+                if (!SamePath(sourceExe, target.ExePath)) CopyExe(sourceExe, target.ExePath);
+                // 1.1 kept its one source file beside the exe.
+                TryDelete(Path.Combine(target.Dir, App.Name + ".cs"));
 
-            Shortcut.Create(target.StartMenuLink, target.ExePath, "", target.Dir, App.Description);
-            // Only a first install turns "Start with Windows" on. An upgrade
-            // keeps the user's choice, and drops the targets 1.1 kept in the
-            // entry now that they are in settings.txt.
-            if (!result.Upgrade) LoginEntry.Set(target, true);
-            else if (File.Exists(target.StartupLink)) Shortcut.Create(target.StartupLink, target.ExePath, "--watch", target.Dir, App.Description);
+                Shortcut.Create(target.StartMenuLink, target.ExePath, "", target.Dir, App.Description);
+                // Only a first install turns "Start with Windows" on. An upgrade
+                // keeps the user's choice, and drops the targets 1.1 kept in the
+                // entry now that they are in settings.txt.
+                if (!result.Upgrade) LoginEntry.Set(target, true);
+                else if (File.Exists(target.StartupLink)) Shortcut.Create(target.StartupLink, target.ExePath, "--watch", target.Dir, App.Description);
+            }
+            catch (Exception ex)
+            {
+                // The watcher was stopped above. The exe in place is the old
+                // one or the new one, and either mutes, so it is started
+                // again and the error says what is true now.
+                bool running = File.Exists(target.ExePath) && (StartWatcher(target) || WatcherLink.IsRunning(target));
+                throw new InvalidOperationException(ex.Message + (running
+                    ? " The install did not finish. The watcher that was installed is running again."
+                    : " The install did not finish, and no watcher is running: run the install again."), ex);
+            }
 
             result.WatcherStarted = StartWatcher(target);
             return result;
@@ -136,7 +167,7 @@ namespace DiscordStreamMute
         public static void Uninstall(Instance target, StringBuilder o)
         {
             List<string> notes = new List<string>();
-            bool stopped;
+            StopResult stopped;
             target.SettingsLock.Enter();
             try
             {
@@ -162,6 +193,7 @@ namespace DiscordStreamMute
                 }
 
                 stopped = StopAll(target);
+                if (stopped == StopResult.StillRunning) notes.Add("The watcher is still running: it could not be stopped. It may have been started as administrator: run --stop from an administrator terminal.");
                 try
                 {
                     if (settings != null)
@@ -185,7 +217,7 @@ namespace DiscordStreamMute
             finally { target.SettingsLock.Exit(); }
             if (Directory.Exists(target.Dir) && Directory.GetFileSystemEntries(target.Dir).Length == 0) Directory.Delete(target.Dir);
 
-            o.AppendLine((stopped ? "Stopped the watcher and removed" : "Removed") + " the login entry and the Start menu entry.");
+            o.AppendLine((stopped == StopResult.Stopped ? "Stopped the watcher and removed" : "Removed") + " the login entry and the Start menu entry.");
             foreach (string note in notes) o.AppendLine(note);
             if (Directory.Exists(target.Dir)) o.AppendLine("Delete this folder to finish: " + target.Dir);
         }
@@ -214,30 +246,30 @@ namespace DiscordStreamMute
             Start(instance, "--window");
         }
 
-        // False when no watcher was running. Otherwise it is gone when this
-        // returns: asked to quit, so it takes its tray icon with it, and
-        // ended by force when it does not answer or has no control window, as
-        // a version 1.1 watcher does not.
-        public static bool StopWatcher(Instance instance)
+        // The watcher is asked to quit, so it takes its tray icon with it,
+        // and ended by force when it does not answer or has no control
+        // window, as a version 1.1 watcher does not. Stopped is said only
+        // once its mutex is gone, which goes with its process.
+        public static StopResult StopWatcher(Instance instance)
         {
             int pid = WatcherLink.ProcessId(instance);
             WatcherStatus status = WatcherLink.Send(instance, WatcherRequest.Quit);
-            if (status == WatcherStatus.NotRunning) return false;
-            if (pid != 0 && Answers(status) && Processes.WaitForExit(pid, 3000)) return true;
+            if (status == WatcherStatus.NotRunning) return StopResult.NotRunning;
+            if (pid != 0 && Answers(status) && Processes.WaitForExit(pid, 3000)) return StopResult.Stopped;
 
             if (pid != 0) Processes.Kill(pid);
             foreach (Processes.Copy copy in Processes.Of(instance.ExePath))
             {
                 if (copy.Watcher) Processes.Kill(copy.Pid);
             }
-            return true;
+            return WatcherLink.IsRunning(instance) ? StopResult.StillRunning : StopResult.Stopped;
         }
 
         // Stops the copy's watcher and ends its window and anything else
-        // running from its exe file. True when a watcher was running.
-        public static bool StopAll(Instance instance)
+        // running from its exe file. Says what became of the watcher.
+        public static StopResult StopAll(Instance instance)
         {
-            bool watcher = StopWatcher(instance);
+            StopResult watcher = StopWatcher(instance);
             foreach (Processes.Copy copy in Processes.Of(instance.ExePath)) Processes.Kill(copy.Pid);
             return watcher;
         }
@@ -287,7 +319,7 @@ namespace DiscordStreamMute
 
         internal static bool SamePath(string a, string b)
         {
-            return string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+            return string.Equals(Paths.Canonical(a), Paths.Canonical(b), StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool Answers(WatcherStatus status)

@@ -257,7 +257,7 @@ namespace DiscordStreamMute.Tests
                 exited && left.Count == 1 && left[0].Watcher && left[0].Pid == fresh && Watcher() == WatcherStatus.Muting && Muted(appA) == true,
                 "window process exited: " + exited + "; processes of the copy's exe: " + left.Count + " (pid " + (left.Count > 0 ? left[0].Pid.ToString() : "none") + ", --watch); watcher " + Watcher());
 
-            bool stopped = Setup.StopWatcher(copy);
+            bool stopped = Setup.StopWatcher(copy) == StopResult.Stopped;
             ms = Until(delegate { return Gone(fresh); }, 4 * Second);
             Check("asked to quit, the watcher ends and logs it", stopped && ms >= 0 && Logged("Watcher stopped\\.") > 0, "gone after " + ms + " ms; log: " + LastLogged("Watcher stopped"));
         }

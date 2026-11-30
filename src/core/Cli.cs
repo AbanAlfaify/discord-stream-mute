@@ -65,9 +65,15 @@ namespace DiscordStreamMute
                     case "pause": exitCode = Ask(output, WatcherRequest.Pause); break;
                     case "resume": exitCode = Ask(output, WatcherRequest.Resume); break;
                     case "stop":
-                        output.AppendLine(Setup.StopWatcher(Instance.Self)
-                            ? "Stopped the watcher. It starts again at the next login, or with --install."
-                            : "The watcher was not running.");
+                        switch (Setup.StopWatcher(Instance.Self))
+                        {
+                            case StopResult.Stopped: output.AppendLine("Stopped the watcher. It starts again at the next login, or with --install."); break;
+                            case StopResult.NotRunning: output.AppendLine("The watcher was not running."); break;
+                            default:
+                                output.AppendLine("The watcher is still running: it could not be stopped. It may have been started as administrator: run --stop from an administrator terminal.");
+                                exitCode = 1;
+                                break;
+                        }
                         break;
                     case "install":
                         Setup.Describe(output, Setup.Install(Instance.Installed, Instance.Self.ExePath, a.Devices, a.Apps));
@@ -253,7 +259,13 @@ namespace DiscordStreamMute
 
         private static int Ask(StringBuilder o, WatcherRequest request)
         {
-            switch (WatcherLink.Send(request))
+            WatcherStatus status = WatcherLink.Send(request);
+            if (request == WatcherRequest.Pause && (status == WatcherStatus.Muting || status == WatcherStatus.Failing))
+            {
+                o.AppendLine("Not paused: Windows did not unmute everything, so muting goes on. --status shows the log.");
+                return 1;
+            }
+            switch (status)
             {
                 case WatcherStatus.Paused:
                     o.AppendLine("Paused. Discord is not muted anywhere until --resume, or until the watcher starts again at the next sign-in.");
@@ -296,7 +308,7 @@ namespace DiscordStreamMute
 
             if (File.Exists(me.LogPath))
             {
-                string[] lines = File.ReadAllLines(me.LogPath);
+                string[] lines = Log.Read(me);
                 o.AppendLine();
                 o.AppendLine("Recent log:");
                 for (int i = Math.Max(0, lines.Length - 8); i < lines.Length; i++) o.AppendLine("    " + lines[i]);

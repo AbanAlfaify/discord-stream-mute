@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Text;
 
 namespace DiscordStreamMute
 {
@@ -17,7 +18,7 @@ namespace DiscordStreamMute
     // watcher beside the installed one and cannot stop it or edit its picks.
     internal sealed class Instance
     {
-        private static readonly string InstalledDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), App.Name);
+        private static readonly string InstalledDir = Paths.Canonical(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), App.Name));
 
         public static readonly Instance Installed = Of(InstalledDir);
 
@@ -73,7 +74,8 @@ namespace DiscordStreamMute
         // Start menu and registry key.
         internal Instance(string exePath, string startupFolder, string programsFolder, string startupApprovedKey)
         {
-            ExePath = Path.GetFullPath(exePath);
+            // One folder is one copy, however the path to it was spelled.
+            ExePath = Paths.Canonical(exePath);
             Dir = Path.GetDirectoryName(ExePath);
             SettingsPath = Path.Combine(Dir, SettingsFile.FileName);
             LogPath = Path.Combine(Dir, App.Name + ".log");
@@ -101,6 +103,46 @@ namespace DiscordStreamMute
                 hash = unchecked((hash ^ c) * 16777619);
             }
             return hash.ToString("x8");
+        }
+    }
+
+    internal static class Paths
+    {
+        // The path Windows itself resolves to. A folder reached through a
+        // junction, a symbolic link or a substituted drive has several
+        // spellings, and a running process reports its exe under this one.
+        // For a file that does not exist yet, the nearest folder that does
+        // is resolved and the rest is kept as written.
+        public static string Canonical(string path)
+        {
+            string full = Path.GetFullPath(path);
+            string rest = "";
+            for (string existing = full; existing != null; existing = Path.GetDirectoryName(existing))
+            {
+                string resolved = Resolve(existing);
+                if (resolved != null) return rest.Length == 0 ? resolved : Path.Combine(resolved, rest);
+                rest = Path.Combine(Path.GetFileName(existing), rest);
+            }
+            return full;
+        }
+
+        private static string Resolve(string path)
+        {
+            // No access asked for, so a file in use opens too. 7 = share
+            // everything, 3 = OPEN_EXISTING, 0x02000000 = FILE_FLAG_BACKUP_SEMANTICS,
+            // which opens a folder.
+            IntPtr handle = Win32.CreateFile(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) return null;
+            try
+            {
+                StringBuilder text = new StringBuilder(1024);
+                uint length = Win32.GetFinalPathNameByHandle(handle, text, (uint)text.Capacity, 0);
+                if (length == 0 || length >= text.Capacity) return null;
+                string resolved = text.ToString();
+                if (resolved.StartsWith("\\\\?\\UNC\\", StringComparison.Ordinal)) return "\\\\" + resolved.Substring(8);
+                return resolved.StartsWith("\\\\?\\", StringComparison.Ordinal) ? resolved.Substring(4) : resolved;
+            }
+            finally { Win32.CloseHandle(handle); }
         }
     }
 }

@@ -183,7 +183,13 @@ namespace DiscordStreamMute
                 case CommandKind.Unpick: return ProblemOf(DevicePicker.SetPicked(instance, command.Text, false));
                 case CommandKind.AddApp: AppPicker.SetPicked(instance, command.Text, true); break;
                 case CommandKind.RemoveApp: AppPicker.SetPicked(instance, command.Text, false); break;
-                case CommandKind.Pause: WatcherLink.Send(instance, WatcherRequest.Pause); break;
+                case CommandKind.Pause:
+                    WatcherStatus after = WatcherLink.Send(instance, WatcherRequest.Pause);
+                    if (after == WatcherStatus.Muting || after == WatcherStatus.Failing)
+                    {
+                        throw new InvalidOperationException("Windows did not unmute everything, so muting was not paused. The log says what stayed muted.");
+                    }
+                    break;
                 case CommandKind.Resume: WatcherLink.Send(instance, WatcherRequest.Resume); break;
                 case CommandKind.ScanNow: Recovery.TryAgain(instance, RecoveryProblem.Audio); break;
                 case CommandKind.StartWatcher: Recovery.TryAgain(instance, RecoveryProblem.WatcherStopped); break;
