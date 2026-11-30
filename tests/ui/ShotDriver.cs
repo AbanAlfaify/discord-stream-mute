@@ -81,6 +81,23 @@ namespace DiscordStreamMute.Tests
                     if (c.R != ground.R || c.G != ground.G || c.B != ground.B)
                         Fail(name + ": client pixel " + p + " is " + Hex(c) + ", not the Ground token " + Hex(ground));
                 }
+                // No dark token is white: a white pixel there is a child window that never painted.
+                if (theme == "dark")
+                {
+                    for (int y = 0; y < client.Height; y += 8)
+                    {
+                        for (int x = 0; x < client.Width; x += 8)
+                        {
+                            Color c = shot.GetPixel(origin.X + x, origin.Y + y);
+                            if (c.R == 255 && c.G == 255 && c.B == 255)
+                            {
+                                Fail(name + ": client pixel (" + x + ", " + y + ") is white, an unpainted child window");
+                                y = client.Height;
+                                break;
+                            }
+                        }
+                    }
+                }
                 Color caption = shot.GetPixel(shot.Width / 2, child.CaptionProbeY());
                 if (caption.R != ground.R || caption.G != ground.G || caption.B != ground.B)
                     Fail(name + ": the caption is " + Hex(caption) + ", not tinted to Ground " + Hex(ground));
