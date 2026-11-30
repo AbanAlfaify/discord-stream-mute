@@ -27,7 +27,8 @@
 //                              it, as an elevated watcher's is to a command that is not elevated. Prints
 //                              "denied" once it is in place.
 //   stale-pass <ms>            A pass that began on the old settings: takes the copy's PassLock,
-//                              reads settings.txt, waits, then mutes on what it read and lets go.
+//                              reads settings.txt, prints "holding", waits, then mutes on what it
+//                              read and lets go.
 //   mute-states <app> <ms>     Reads the app's mute state on every device every 150 ms for that
 //                              long, and prints how often it turned not muted, when it last read
 //                              not muted, and every reading: M muted, n not muted, - no session.
@@ -137,6 +138,7 @@ namespace DiscordStreamMute
                         Settings read;
                         string problem;
                         if (!SettingsFile.TryRead(copy.SettingsPath, out read, out problem)) throw new InvalidOperationException(problem);
+                        Console.WriteLine("holding");
                         Thread.Sleep(int.Parse(args[1]));
                         Audio.Scan(read, Audio.ActionMute);
                     }

@@ -66,6 +66,14 @@ function Wait-Output([string]$file, [string]$pattern, [int]$timeoutMs = 5000) {
     return Wait-Until { try { $stream = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite'); try { (New-Object IO.StreamReader $stream).ReadToEnd() -match $pattern } finally { $stream.Close() } } catch { $false } } $timeoutMs 10
 }
 
+# A pass that began on the old settings, started and holding the pass lock before this returns.
+function Start-StalePass([string]$dir, [int]$ms) {
+    $said = Join-Path $dir ('stale-pass-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.txt')
+    $pass = Start-Process -FilePath (Join-Path $dir 'DsmCoreTests.exe') -ArgumentList "stale-pass $ms" -RedirectStandardOutput $said -WindowStyle Hidden -PassThru
+    if ((Wait-Output $said '^holding' 5000) -lt 0) { throw "stale-pass did not take the pass lock in $dir" }
+    return $pass
+}
+
 # Shared with the writer: [IO.File]::ReadAllLines refuses writers while it reads, and these checks poll.
 function Log-Lines([string]$dir) {
     $path = Join-Path $dir 'DiscordStreamMute.log'
@@ -649,8 +657,7 @@ function Scenario-Edges([string]$device) {
     $stale = New-Copy 'edge-apps-stale' @("device = $device", "app = $name", 'app = NoSuchApp')
     $probe = Start-Probe $name
     Wait-Until { (Probe-State $stale $name) -eq 'NOT muted' } 3000 | Out-Null
-    $pass = Start-Process -FilePath (Join-Path $stale 'DsmCoreTests.exe') -ArgumentList 'stale-pass 1500' -WindowStyle Hidden -PassThru
-    Start-Sleep -Milliseconds 500
+    $pass = Start-StalePass $stale 1500
     $out = Tests $stale @('app', 'remove', $name)
     $pass.WaitForExit(5000) | Out-Null
     $state = Probe-State $stale $name
@@ -660,8 +667,7 @@ function Scenario-Edges([string]$device) {
     # The same pass, and a session of the app that opens only after the removal was saved.
     $late = New-Copy 'edge-apps-late' @("device = $device", "app = $name", 'app = NoSuchApp')
     $lateFile = Join-Path $late 'settings.txt'
-    $pass = Start-Process -FilePath (Join-Path $late 'DsmCoreTests.exe') -ArgumentList 'stale-pass 3000' -WindowStyle Hidden -PassThru
-    Start-Sleep -Milliseconds 500
+    $pass = Start-StalePass $late 3000
     $removal = Start-Process -FilePath (Join-Path $late 'DsmCoreTests.exe') -ArgumentList "app remove $name" -RedirectStandardOutput (Join-Path $late 'removal.txt') -WindowStyle Hidden -PassThru
     $saved = Wait-Until { try { [IO.File]::ReadAllText($lateFile) -notmatch "(?m)^app = $name\s*$" } catch { $false } } 3000 10
     $probe = Start-Probe $name
@@ -680,8 +686,7 @@ function Scenario-Edges([string]$device) {
         $bothFile = Join-Path $both 'settings.txt'
         $probe = Start-Probe $name
         Wait-Until { (Probe-State $both $name) -eq 'NOT muted' } 3000 | Out-Null
-        $pass = Start-Process -FilePath (Join-Path $both 'DsmCoreTests.exe') -ArgumentList 'stale-pass 3000' -WindowStyle Hidden -PassThru
-        Start-Sleep -Milliseconds 500
+        $pass = Start-StalePass $both 3000
         $removal = @{ FilePath = (Join-Path $both 'DsmCoreTests.exe'); ArgumentList = "app remove $name"; RedirectStandardOutput = (Join-Path $both 'removal.txt'); WindowStyle = 'Hidden'; PassThru = $true }
         $unpick = @{ FilePath = (Join-Path $both 'DiscordStreamMute.exe'); ArgumentList = "--remove-device `"$device`""; RedirectStandardOutput = (Join-Path $both 'unpick.txt'); WindowStyle = 'Hidden'; PassThru = $true }
         $earlier, $later = if ($first -eq 'removal') { $removal, $unpick } else { $unpick, $removal }
