@@ -185,7 +185,7 @@ namespace DiscordStreamMute
                 else if (!last.ContainsKey(device.Key))
                 {
                     order.Add(device.Key);
-                    if (device.Picked || device.Audio == DiscordAudio.Muted || device.Audio == DiscordAudio.NotMuted) top.Add(device.Key);
+                    if (device.Picked || (device.Audio != DiscordAudio.None && device.Audio != DiscordAudio.Unknown)) top.Add(device.Key);
                 }
                 last[device.Key] = device;
                 present.Add(device.Key);
@@ -214,7 +214,7 @@ namespace DiscordStreamMute
             {
                 DeviceSnapshot device = last[key];
                 bool suspect = snapshot.Watcher == WatcherStatus.Muting && device.Picked && device.Connected
-                    && device.Audio == DiscordAudio.NotMuted && !pending.ContainsKey(key);
+                    && (device.Audio == DiscordAudio.NotMuted || device.Audio == DiscordAudio.PartlyMuted) && !pending.ContainsKey(key);
                 if (!suspect)
                 {
                     notMutedSince.Remove(key);
@@ -486,8 +486,12 @@ namespace DiscordStreamMute
             Row notApplied = rows.Find(delegate(Row r) { return ledger.IsNotApplied(r.Device.Key) && r.Checked; });
             // Discord can stay muted where nothing picks it any more, as with a
             // mute Windows kept from before the watcher started. Paused, it can
-            // also read muted on a picked device until the watcher unmutes it.
-            List<Row> muted = rows.FindAll(delegate(Row r) { return r.Connected && r.Device.Audio == DiscordAudio.Muted; });
+            // also read muted on a picked device: for a moment as a session
+            // opens muted, and until the next pause, a resume or the end of
+            // that session when a mute set during the pause, by hand, by
+            // --once or by another copy's watcher, stands. A device counts
+            // here when any one of Discord's sessions there is muted.
+            List<Row> muted = rows.FindAll(delegate(Row r) { return r.Connected && (r.Device.Audio == DiscordAudio.Muted || r.Device.Audio == DiscordAudio.PartlyMuted); });
             List<Row> mutedUnpicked = muted.FindAll(delegate(Row r) { return !r.Checked; });
             int n = picked.Count;
             int c = connected.Count;
@@ -623,16 +627,18 @@ namespace DiscordStreamMute
             return count == 1 ? "playback device" : "playback devices";
         }
 
-        // The row state table.
+        // The row state table. A ticked row reads Muted only when every one of
+        // Discord's sessions there is muted, and one that is not ticked when
+        // any one is, as the status counts it.
         private static RowView RowFor(Row row, bool paused, bool audioFailed, bool severalApps)
         {
             DeviceSnapshot d = row.Device;
             RowState state;
             if (!row.Connected) state = RowState.NotConnected;
             else if (audioFailed || d.Audio == DiscordAudio.Unknown) state = row.Checked ? RowState.Unknown : RowState.None;
-            else if (d.Audio == DiscordAudio.Muted) state = RowState.Muted;
+            else if (d.Audio == DiscordAudio.Muted || (d.Audio == DiscordAudio.PartlyMuted && !row.Checked)) state = RowState.Muted;
             else if (row.Checked && paused) state = RowState.Paused;
-            else if (d.Audio == DiscordAudio.NotMuted) state = RowState.NotMuted;
+            else if (d.Audio == DiscordAudio.NotMuted || d.Audio == DiscordAudio.PartlyMuted) state = RowState.NotMuted;
             else state = row.Checked ? RowState.NoAudio : RowState.None;
 
             RowView view = new RowView();

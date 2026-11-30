@@ -48,7 +48,9 @@ namespace DiscordStreamMute
         }
     }
 
-    internal enum DiscordAudio { Unknown, None, Muted, NotMuted }
+    // Over the target apps' sessions on a device: Muted when every one is
+    // muted, NotMuted when none is, PartlyMuted when some are.
+    internal enum DiscordAudio { Unknown, None, Muted, NotMuted, PartlyMuted }
 
     internal sealed class DeviceSnapshot
     {

@@ -182,7 +182,7 @@ namespace DiscordStreamMute
             catch (Exception ex) { return ex.Message; }
         }
 
-        private static List<DeviceSnapshot> Rows(List<DeviceInfo> infos, List<SessionInfo> sessions)
+        internal static List<DeviceSnapshot> Rows(List<DeviceInfo> infos, List<SessionInfo> sessions)
         {
             List<DeviceSnapshot> rows = new List<DeviceSnapshot>();
             foreach (DeviceInfo info in infos)
@@ -195,13 +195,32 @@ namespace DiscordStreamMute
                 row.Audio = AudioOn(info.Id, sessions);
 
                 // Windows can list two devices under one clean name. A pick
-                // covers both, so they share a row, and one unmuted session
-                // on either makes it "Not muted".
+                // covers both, so they share a row, over the sessions of both.
                 DeviceSnapshot same = rows.Find(delegate(DeviceSnapshot other) { return other.Key.Equals(row.Key); });
                 if (same == null) rows.Add(row);
-                else if (row.Audio == DiscordAudio.NotMuted || same.Audio == DiscordAudio.None) same.Audio = row.Audio;
+                else same.Audio = Both(same.Audio, row.Audio);
             }
             return rows;
+        }
+
+        // Over the sessions of the apps to mute on the device.
+        private static DiscordAudio AudioOn(string deviceId, List<SessionInfo> sessions)
+        {
+            DiscordAudio audio = DiscordAudio.None;
+            foreach (SessionInfo session in sessions)
+            {
+                if (session.DeviceId != deviceId || !session.TargetApp) continue;
+                audio = Both(audio, session.Muted ? DiscordAudio.Muted : DiscordAudio.NotMuted);
+            }
+            return audio;
+        }
+
+        // Two groups of sessions together.
+        private static DiscordAudio Both(DiscordAudio a, DiscordAudio b)
+        {
+            if (a == DiscordAudio.None || a == b) return b;
+            if (b == DiscordAudio.None) return a;
+            return DiscordAudio.PartlyMuted;
         }
 
         private static DeviceSnapshot Row(string nameOrPattern)
@@ -211,20 +230,6 @@ namespace DiscordStreamMute
             row.PickName = nameOrPattern;
             DeviceSnapshot.SplitName(nameOrPattern, out row.Name, out row.Adapter);
             return row;
-        }
-
-        // Over every session of the apps to mute on the device, as the watcher
-        // counts them: one that is not muted is enough.
-        private static DiscordAudio AudioOn(string deviceId, List<SessionInfo> sessions)
-        {
-            DiscordAudio audio = DiscordAudio.None;
-            foreach (SessionInfo session in sessions)
-            {
-                if (session.DeviceId != deviceId || !session.TargetApp) continue;
-                if (!session.Muted) return DiscordAudio.NotMuted;
-                audio = DiscordAudio.Muted;
-            }
-            return audio;
         }
 
         // Windows audio did not answer. The rows it last gave stay, or the

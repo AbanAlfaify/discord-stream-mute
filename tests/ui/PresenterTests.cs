@@ -24,6 +24,7 @@ namespace DiscordStreamMute.Tests
             Test("paused with one or no devices", PausedCounts);
             Test("paused while a device that is not picked is still muted", PausedWhileUnpickedStillMuted);
             Test("paused while a picked device is still muted", PausedWhilePickedStillMuted);
+            Test("a device where one of Discord's two sessions is muted, picked or not, muting or paused", PartlyMutedDevice);
             Test("not running", NotRunning);
             Test("not responding", NotResponding);
             Test("audio failing", AudioFailing);
@@ -293,6 +294,61 @@ namespace DiscordStreamMute.Tests
 
             Find(world, FixtureWorld.StreamApps).Audio = DiscordAudio.Muted;
             Equal("Paused. Discord is still muted on 2 playback devices.", Show(world, new RowLedger(), false).Status.Headline, "picked and unpicked rows that read Muted are counted together");
+        }
+
+        // Two of Discord's sessions on one device, one muted and one not, as when Windows muted one of two that
+        // opened together again, or a mute set on one of them stands. The row comes from LiveWorld.Rows over those
+        // sessions. Discord is still muted there, and it is muted there only once both are.
+        private static void PartlyMutedDevice()
+        {
+            const string xlr = "Headphones (Elgato Wave:XLR)";
+            foreach (bool picked in new[] { false, true })
+            {
+                foreach (WatcherStatus watcher in new[] { WatcherStatus.Muting, WatcherStatus.Paused })
+                {
+                    DeviceInfo info = new DeviceInfo();
+                    info.Id = "xlr";
+                    info.Name = xlr;
+                    info.Connected = true;
+                    if (picked) info.CoveredBy.Add(xlr);
+                    List<SessionInfo> sessions = new List<SessionInfo>();
+                    foreach (bool muted in new[] { true, false })
+                    {
+                        SessionInfo session = new SessionInfo();
+                        session.DeviceId = info.Id;
+                        session.TargetApp = true;
+                        session.Muted = muted;
+                        sessions.Add(session);
+                    }
+                    Snapshot s = new Snapshot();
+                    s.Watcher = watcher;
+                    s.Devices = LiveWorld.Rows(new List<DeviceInfo> { info }, sessions);
+                    if (picked) s.SavedDevices.Add(xlr);
+                    s.Apps.Add("Discord");
+                    RowLedger ledger = new RowLedger();
+                    DateTime t = new DateTime(2026, 11, 30, 12, 0, 0, DateTimeKind.Utc);
+                    ledger.Observe(s, t);
+                    WindowView v = Presenter.Present(s, ledger);
+                    string what = (picked ? "picked" : "not picked") + " and " + (watcher == WatcherStatus.Paused ? "paused" : "muting");
+                    string row = Row(v, xlr).StateText;
+                    if (watcher == WatcherStatus.Paused)
+                    {
+                        Equal("Paused. Discord is still muted on Headphones (Elgato Wave:XLR).", v.Status.Headline, what);
+                        Equal(picked ? "Paused" : "Muted", row, what + ", the row");
+                    }
+                    else if (!picked)
+                    {
+                        Equal("No playback device is picked.", v.Status.Headline, what);
+                        Equal("Muted", row, what + ", the row");
+                    }
+                    else
+                    {
+                        Equal("Not muted", row, what + ", the row");
+                        for (int i = 1; i <= 7; i++) ledger.Observe(s, t.AddSeconds(i));
+                        Equal("Discord is not muted on Headphones (Elgato Wave:XLR).", Presenter.Present(s, ledger).Status.Headline, what + ", after 7 s");
+                    }
+                }
+            }
         }
 
         private static void PausedCounts()
