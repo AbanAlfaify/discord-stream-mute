@@ -225,6 +225,15 @@ function Test-Unit([string]$testsExe) {
         $without = (($readme -split "`n") | Where-Object { $_ -notmatch ('^\| `\.\\tools\\verify\.ps1 -' + $check + '`') }) -join "`n"
         if ((Missing-Rows $without) -notcontains $check) { Fail "the README check does not notice that the -$check row is gone" }
     }
+    $protected = Get-Process | Where-Object { -not $_.StartTime } | Select-Object -First 1
+    if ($protected) {
+        $name = "sweep.$($protected.Id).1.00000000"
+        try {
+            if (Sweep-KeyInUse $name) { Fail "a sweep key of $($protected.ProcessName), whose start time cannot be read, counts as in use" }
+            else { Write-Host "A sweep key of $($protected.ProcessName) (pid $($protected.Id)), whose start time cannot be read, is not in use." }
+        }
+        catch { Fail "Sweep-KeyInUse threw for $name ($($protected.ProcessName)): $($_.Exception.Message)" }
+    }
     Test-SweepRace
 }
 
@@ -285,15 +294,6 @@ function Test-SweepRace {
         $codes = ($runs | ForEach-Object { $_.ExitCode }) -join ' and '
         $left = $created.SubKeyCount
         if ($codes -ne '0 and 0' -or $left -ne 0) { Fail "two sweeps at once exited $codes and left $left of $count stale entries" }
-    $protected = Get-Process | Where-Object { -not $_.StartTime } | Select-Object -First 1
-    if ($protected) {
-        $name = "sweep.$($protected.Id).1.00000000"
-        try {
-            if (Sweep-KeyInUse $name) { Fail "a sweep key of $($protected.ProcessName), whose start time cannot be read, counts as in use" }
-            else { Write-Host "A sweep key of $($protected.ProcessName) (pid $($protected.Id)), whose start time cannot be read, is not in use." }
-        }
-        catch { Fail "Sweep-KeyInUse threw for $name ($($protected.ProcessName)): $($_.Exception.Message)" }
-    }
         else { Write-Host "Two sweeps at once both finished and left none of $count stale entries." }
     }
     finally {
